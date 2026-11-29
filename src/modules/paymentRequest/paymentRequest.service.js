@@ -108,7 +108,7 @@ const paymentRequestService = {
       throw httpError(
         409,
         result.role === "MERCHANT"
-          ? "Đơn không còn chờ thanh toán. Vui lòng yêu cầu cửa hàng tạo đơn mới."
+          ? "Mã QR không còn khả dụng. Vui lòng yêu cầu cửa hàng tạo đơn mới."
           : "Mã QR đã được sử dụng",
       );
     }

@@ -1,6 +1,5 @@
 // postpaid.repository.js: Truy vấn quản trị, khóa/mở khóa, điều chỉnh hạn mức và duyệt yêu cầu mở khóa Ví trả sau Admin.
 const pool = require("../../config/database");
-const { uuidv7 } = require("uuidv7");
 const { httpError } = require("../../utils/common/http");
 const { formatVndDot } = require("../../utils/common/amount");
 const { resolveSystemPostpaidWalletId } = require("../../utils/payment/systemWallet");
@@ -259,7 +258,7 @@ const adminPostpaidRepository = {
       params.push(`%${search}%`);
       const p = `$${params.length}`;
       conditions.push(
-        `(COALESCE(u.full_name, '') ILIKE ${p} OR COALESCE(u.phone, '') ILIKE ${p} OR COALESCE(u.email, '') ILIKE ${p} OR COALESCE(pe.tx_id, '') ILIKE ${p} OR COALESCE(pe.note, '') ILIKE ${p})`
+        `(COALESCE(pe.id, '') ILIKE ${p} OR COALESCE(u.full_name, '') ILIKE ${p} OR COALESCE(u.phone, '') ILIKE ${p} OR COALESCE(u.email, '') ILIKE ${p} OR COALESCE(pe.tx_id, '') ILIKE ${p} OR COALESCE(pe.note, '') ILIKE ${p})`
       );
     }
 
@@ -492,11 +491,10 @@ const adminPostpaidRepository = {
       const cycleMonth = pw.current_cycle_month || postpaidRepository.getVnDateMeta().cycleMonth;
       await client.query(
         `INSERT INTO postpaid_entries (
-           id, user_id, action, amount, delta_used, used_before, used_after, cycle_month, note
+           user_id, action, amount, delta_used, used_before, used_after, cycle_month, note
          )
-         VALUES ($1, $2::uuid, 'LIMIT_ADJUST', $3, 0, $4, $4, $5, $6)`,
+         VALUES ($1::uuid, 'LIMIT_ADJUST', $2, 0, $3, $3, $4, $5)`,
         [
-          uuidv7(),
           userId,
           Math.abs(creditLimit - oldLimit),
           usedAmount,

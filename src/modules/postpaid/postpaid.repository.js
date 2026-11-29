@@ -2,7 +2,6 @@
 require("dotenv").config();
 const pool = require("../../config/database");
 const { httpError } = require("../../utils/common/http");
-const { UUID_REGEX: UUID_RE } = require("../../utils/common/validators");
 const { assertDailyLimit, assertWalletCapacity } = require("../../utils/limits/dailyLimit");
 const { assertKyc } = require("../kyc/kyc.guard");
 const paymentRequestRepository = require("../paymentRequest/paymentRequest.repository");
@@ -49,6 +48,8 @@ const {
   resolvePostpaidEntryActionFilter,
   findMatchingPostpaidActions,
 } = require("./postpaid.helpers");
+
+const POSTPAID_ENTRY_ID_RE = /^[1-9][0-9]{11,17}$/;
 
 const postpaidRepository = {
   /** Đọc và chuẩn hóa bộ 3 cấu hình hệ thống (`POSTPAID_CONFIG`, `POSTPAID_STATUS`, `POSTPAID_ENTRY_ACTIONS`). */
@@ -611,7 +612,7 @@ const postpaidRepository = {
   ) {
     const validCursorId =
       cursorId && String(cursorId).trim() !== "" ? String(cursorId).trim() : null;
-    if (validCursorId && !UUID_RE.test(validCursorId)) {
+    if (validCursorId && !POSTPAID_ENTRY_ID_RE.test(validCursorId)) {
       throw httpError(400, "cursor_id không hợp lệ");
     }
     const hasCursor = Boolean(validCursorId);
@@ -647,7 +648,7 @@ const postpaidRepository = {
       `WITH cursor_ref AS (
          SELECT c.created_at
            FROM postpaid_entries c
-          WHERE $2::boolean = true AND c.id = $3::uuid
+          WHERE $2::boolean = true AND c.id = $3::varchar
           LIMIT 1
        )
        SELECT
@@ -673,7 +674,7 @@ const postpaidRepository = {
        WHERE pe.user_id = $1
          AND (
            $2::boolean = false
-           OR (pe.created_at, pe.id) < ((SELECT created_at FROM cursor_ref), $3::uuid)
+           OR (pe.created_at, pe.id) < ((SELECT created_at FROM cursor_ref), $3::varchar)
          )
          AND ($7::boolean = false OR pe.created_at >= (($8::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
          AND ($9::boolean = false OR pe.created_at < ((($10::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))
@@ -1103,11 +1104,10 @@ const postpaidRepository = {
 
       await client.query(
         `INSERT INTO postpaid_entries (
-           id, user_id, tx_id, action, amount, delta_used, used_before, used_after, note
+           user_id, tx_id, action, amount, delta_used, used_before, used_after, note
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
         [
-          uuidv7(),
           sourceUserId,
           createdTxId,
           purchaseAction,
@@ -1613,11 +1613,10 @@ const postpaidRepository = {
         const usedAfterPart = cursorUsed - feePart.amount;
         await client.query(
           `INSERT INTO postpaid_entries (
-             id, user_id, tx_id, action, amount, delta_used, used_before, used_after, cycle_month, note
+             user_id, tx_id, action, amount, delta_used, used_before, used_after, cycle_month, note
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
           [
-            uuidv7(),
             userId,
             createdTxId,
             feePart.action,
@@ -1636,11 +1635,10 @@ const postpaidRepository = {
       if (paidPrincipal > 0) {
         await client.query(
           `INSERT INTO postpaid_entries (
-             id, user_id, tx_id, action, amount, delta_used, used_before, used_after, cycle_month, note
+             user_id, tx_id, action, amount, delta_used, used_before, used_after, cycle_month, note
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
           [
-            uuidv7(),
             userId,
             createdTxId,
             repayPrincipalAction,
@@ -1668,11 +1666,10 @@ const postpaidRepository = {
           : `sau quá hạn ${daysOverdue} ngày`;
         await client.query(
           `INSERT INTO postpaid_entries (
-             id, user_id, tx_id, action, amount, delta_used, used_before, used_after, cycle_month, note
+             user_id, tx_id, action, amount, delta_used, used_before, used_after, cycle_month, note
            )
-           VALUES ($1, $2, $3, $4, $5, 0, $6, $6, $7, $8)`,
+           VALUES ($1, $2, $3, $4, 0, $5, $5, $6, $7)`,
           [
-            uuidv7(),
             userId,
             createdTxId,
             limitAdjustAction,
@@ -2128,12 +2125,11 @@ const postpaidRepository = {
 
     await client.query(
       `INSERT INTO postpaid_entries (
-         id, user_id, tx_id, ref_tx_id, action, amount, delta_used,
+         user_id, tx_id, ref_tx_id, action, amount, delta_used,
          used_before, used_after, cycle_month, note
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       [
-        uuidv7(),
         buyerUserId,
         primaryRefundTxId,
         cleanTxId,
@@ -2512,14 +2508,13 @@ const postpaidRepository = {
           if (qualifiesServiceFee) {
             const feeInsert = await client.query(
               `INSERT INTO postpaid_entries (
-                 id, user_id, action, amount, delta_used, used_before, used_after, cycle_month, note
+                 user_id, action, amount, delta_used, used_before, used_after, cycle_month, note
                )
-               VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8)
+               VALUES ($1, $2, $3, $3, $4, $5, $6, $7)
                ON CONFLICT (user_id, cycle_month) WHERE action = 'SERVICE_FEE'
                DO NOTHING
                RETURNING id`,
               [
-                uuidv7(),
                 row.user_id,
                 serviceFeeAction,
                 config.monthly_service_fee,
@@ -2538,14 +2533,13 @@ const postpaidRepository = {
           const usedAfterServiceFee = usedBefore + serviceFeeAdded;
           const stmtInsert = await client.query(
             `INSERT INTO postpaid_entries (
-               id, user_id, action, amount, delta_used, used_before, used_after, cycle_month, note
+               user_id, action, amount, delta_used, used_before, used_after, cycle_month, note
              )
-             VALUES ($1, $2, $3, $4, 0, $5, $5, $6, $7)
+             VALUES ($1, $2, $3, 0, $4, $4, $5, $6)
              ON CONFLICT (user_id, cycle_month) WHERE action = 'STATEMENT_CLOSE'
              DO NOTHING
              RETURNING id`,
             [
-              uuidv7(),
               row.user_id,
               statementCloseAction,
               newBilled + serviceFeeAdded,
@@ -2712,15 +2706,14 @@ const postpaidRepository = {
           if (!tierAlreadyExists && deltaPenalty > 0) {
             const feeInsert = await client.query(
               `INSERT INTO postpaid_entries (
-                 id, user_id, action, amount, delta_used, used_before, used_after,
+                 user_id, action, amount, delta_used, used_before, used_after,
                  cycle_month, late_fee_tier, note
                )
-               VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9)
+               VALUES ($1, $2, $3, $3, $4, $5, $6, $7, $8)
                ON CONFLICT (user_id, cycle_month, late_fee_tier) WHERE action = 'LATE_FEE'
                DO NOTHING
                RETURNING id`,
               [
-                uuidv7(),
                 row.user_id,
                 lateFeeAction,
                 deltaPenalty,

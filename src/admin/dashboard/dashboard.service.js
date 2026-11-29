@@ -8,6 +8,7 @@ const {
   CANONICAL_TX_TYPES,
   buildBucketRowMap,
 } = require("./dashboard.helpers");
+const { computeAdaptivePercentGroup } = require("../../utils/common/percent");
 
 const adminDashboardService = {
   /**
@@ -57,16 +58,11 @@ const adminDashboardService = {
       const pendingCount = Number(row?.pending_count || 0);
       const failedCount = Number(row?.failed_count || 0);
 
-      const completedPercent =
-        totalCount > 0 ? Number(((completedCount / totalCount) * 100).toFixed(1)) : 0;
-      const pendingPercent =
-        totalCount > 0 ? Number(((pendingCount / totalCount) * 100).toFixed(1)) : 0;
-      const failedPercent =
-        totalCount > 0
-          ? Number(
-              Math.max(0, 100 - completedPercent - pendingPercent).toFixed(1),
-            )
-          : 0;
+      const [completedPercent, pendingPercent, failedPercent] =
+        computeAdaptivePercentGroup(
+          [completedCount, pendingCount, failedCount],
+          totalCount,
+        );
 
       return {
         type,

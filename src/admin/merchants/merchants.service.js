@@ -2,6 +2,7 @@
 const bcrypt = require("bcrypt");
 const adminMerchantsRepository = require("./merchants.repository");
 const { httpError } = require("../../utils/common/http");
+const { computeAdaptivePercent } = require("../../utils/common/percent");
 const { UUID_REGEX } = require("../../utils/common/validators");
 const { assertValidAdminId } = require("../shared/adminHelpers");
 const { parseMerchantQuery } = require("./merchants.query");
@@ -231,7 +232,7 @@ const adminMerchantsService = {
     const successRequests = Number(merchant.api_stats?.success_requests || 0);
     const successRate =
       totalRequests > 0
-        ? Number(((successRequests / totalRequests) * 100).toFixed(1))
+        ? computeAdaptivePercent(successRequests, totalRequests)
         : null;
 
     const currentMonthVolume = Number(

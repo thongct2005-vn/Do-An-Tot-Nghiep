@@ -4,6 +4,8 @@ const { isValidDateOnly } = require("./validators");
 const VN_TIMEZONE = "Asia/Ho_Chi_Minh";
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MERCHANT_MIN_YEAR = 2005;
+const MERCHANT_MIN_DATE = "2005-01-01";
 
 /**
  * Lấy đối tượng Date đã dịch sang múi giờ Việt Nam (UTC+7) để đọc YYYY-MM-DD qua toISOString().
@@ -323,6 +325,57 @@ function resolveExportRange(startDate, endDate) {
   return { startDate: range.startDate, endDate: range.endDate, days };
 }
 
+/**
+ * Chuẩn hóa khoảng ngày không giới hạn 1 năm dành cho cổng Merchant (xem lịch sử, thống kê, xuất file).
+ */
+function resolveUnboundedDateRange(
+  startDate,
+  endDate,
+  { defaultToAllTime = false, defaultEndToToday = false, now = new Date() } = {},
+) {
+  const vnToday = getVnNowDate(now).toISOString().slice(0, 10);
+  let startDay = null;
+  let endDay = null;
+
+  if (startDate !== undefined && startDate !== null && String(startDate).trim()) {
+    const cleanStart = String(startDate).trim();
+    if (!isValidDateOnly(cleanStart)) {
+      throw httpError(400, "Ngày bắt đầu không hợp lệ");
+    }
+    startDay = cleanStart;
+  } else if (defaultToAllTime) {
+    startDay = null;
+  }
+
+  if (endDate !== undefined && endDate !== null && String(endDate).trim()) {
+    const cleanEnd = String(endDate).trim();
+    if (!isValidDateOnly(cleanEnd)) {
+      throw httpError(400, "Ngày kết thúc không hợp lệ");
+    }
+    endDay = cleanEnd;
+  } else if (defaultEndToToday) {
+    endDay = vnToday;
+  }
+
+  if (startDay && endDay && startDay > endDay) {
+    throw httpError(400, "Ngày bắt đầu phải nhỏ hơn hoặc bằng ngày kết thúc");
+  }
+
+  return { startDate: startDay, endDate: endDay };
+}
+
+/**
+ * Chuẩn hóa khoảng ngày xuất Excel không giới hạn 1 năm cho Merchant (cho phép bỏ trống để xuất toàn bộ).
+ */
+function resolveMerchantExportRange(startDate, endDate) {
+  const range = resolveUnboundedDateRange(startDate, endDate);
+  const days =
+    range.startDate && range.endDate
+      ? calcInclusiveDays(range.startDate, range.endDate)
+      : null;
+  return { startDate: range.startDate, endDate: range.endDate, days };
+}
+
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 function pad2Num(n) {
@@ -372,8 +425,12 @@ module.exports = {
   determineGroupBy,
   resolveAdminDateRange,
   generateTimeBuckets,
+  MERCHANT_MIN_YEAR,
+  MERCHANT_MIN_DATE,
   getOneYearBounds,
   resolveOneYearRange,
   resolveExportRange,
+  resolveUnboundedDateRange,
+  resolveMerchantExportRange,
 };
 

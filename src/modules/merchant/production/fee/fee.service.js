@@ -116,7 +116,7 @@ const merchantFeeService = {
     const feeConfig = await this.getFeeConfig();
     return {
       default_plan: "PER_TRANSACTION",
-      available_plans: formatPlanList(feeConfig, null, null),
+      available_plans: formatPlanList(feeConfig, "PER_TRANSACTION"),
       config: feeConfig,
     };
   },

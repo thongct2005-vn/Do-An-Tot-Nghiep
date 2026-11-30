@@ -1,6 +1,9 @@
 // transaction.helpers.js: Hàm dựng cửa sổ thời gian, phân nhóm biểu đồ doanh thu và kiểm tra lọc cho Merchant Transaction.
 const { httpError } = require("../../../../utils/common/http");
-const { getOneYearBounds } = require("../../../../utils/common/dateRange");
+const {
+  MERCHANT_MIN_YEAR,
+  getVnNowDate,
+} = require("../../../../utils/common/dateRange");
 const merchantAuthRepository = require("../auth/auth.repository");
 
 const TRANSACTION_TYPES = ["TRANSFER", "TOPUP", "WITHDRAW", "PAYMENT", "REFUND"];
@@ -72,60 +75,110 @@ function isoYmdToVn(ymd) {
   return ymd ? String(ymd).split("-").reverse().join("/") : "";
 }
 
-function resolveRevenueChartWindow(period, monthYm = "") {
-  const { startDate: minOneYearYmd, endDate: todayYmd } = getOneYearBounds();
-  const todayUtc = parseUtcYmd(todayYmd);
+function parseStrictYear(rawYear, label) {
+  const s = String(rawYear ?? "").trim();
+  if (!/^\d{4}$/.test(s)) {
+    throw httpError(400, `${label} không hợp lệ`);
+  }
+  return Number(s);
+}
 
-  if (
-    (period === "day" || period === "week") &&
-    /^\d{4}-\d{2}$/.test(monthYm)
-  ) {
-    const [y, m] = monthYm.split("-").map(Number);
+function resolveRevenueChartWindow(period, optsOrMonth = "") {
+  const todayYmd = getVnNowDate().toISOString().slice(0, 10);
+  const currentYear = Number(todayYmd.slice(0, 4));
+  const currentYm = todayYmd.slice(0, 7);
+
+  const opts =
+    typeof optsOrMonth === "string"
+      ? { month: optsOrMonth }
+      : optsOrMonth || {};
+
+  if (period === "day" || period === "week") {
+    const rawMonth = opts.month ? String(opts.month).trim() : "";
+    const targetMonth = rawMonth || currentYm;
+    if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
+      throw httpError(400, "Định dạng tháng không hợp lệ");
+    }
+    const [y, m] = targetMonth.split("-").map(Number);
     if (m < 1 || m > 12) {
       throw httpError(400, "Tháng tra cứu không hợp lệ");
     }
-    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const rawStart = `${monthYm}-01`;
-    const rawEnd = `${monthYm}-${String(daysInMonth).padStart(2, "0")}`;
-    const startDate = rawStart < minOneYearYmd ? minOneYearYmd : rawStart;
-    const endDate = rawEnd > todayYmd ? todayYmd : rawEnd;
-    if (startDate > endDate) {
-      throw httpError(
-        400,
-        "Chỉ có thể xem biểu đồ doanh thu trong vòng 1 năm gần nhất",
-      );
+    if (y < MERCHANT_MIN_YEAR) {
+      throw httpError(400, `Năm tra cứu tối thiểu từ ${MERCHANT_MIN_YEAR}`);
     }
-    return { startDate, endDate };
-  }
-
-  if (period === "day") {
-    const startUtc = addUtcDays(todayUtc, -6);
-    return { startDate: toYmdUtc(startUtc), endDate: todayYmd };
-  }
-
-  if (period === "week") {
-    const monthAgo = new Date(
-      Date.UTC(
-        todayUtc.getUTCFullYear(),
-        todayUtc.getUTCMonth() - 1,
-        todayUtc.getUTCDate() + 1,
-      ),
-    );
-    const startMon = getWeekMondayUtc(monthAgo);
-    const rawStart = toYmdUtc(startMon);
+    if (targetMonth > currentYm) {
+      throw httpError(400, "Không thể xem biểu đồ cho tháng trong tương lai");
+    }
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const rawStart = `${targetMonth}-01`;
+    const rawEnd = `${targetMonth}-${String(daysInMonth).padStart(2, "0")}`;
     return {
-      startDate: rawStart < minOneYearYmd ? minOneYearYmd : rawStart,
-      endDate: todayYmd,
+      startDate: rawStart,
+      endDate: rawEnd > todayYmd ? todayYmd : rawEnd,
+      month: targetMonth,
+      year: y,
+      currentYear,
+      todayYmd,
     };
   }
 
-  const startMonth = new Date(
-    Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth() - 11, 1),
-  );
-  const rawStart = toYmdUtc(startMonth);
+  if (period === "month") {
+    const rawYear = opts.year ? String(opts.year).trim() : "";
+    const fallbackYear =
+      opts.month && /^\d{4}-\d{2}$/.test(String(opts.month).trim())
+        ? String(opts.month).trim().slice(0, 4)
+        : "";
+    const targetYear = rawYear || fallbackYear
+      ? parseStrictYear(rawYear || fallbackYear, "Năm tra cứu")
+      : currentYear;
+    if (targetYear < MERCHANT_MIN_YEAR) {
+      throw httpError(400, `Năm tra cứu tối thiểu từ ${MERCHANT_MIN_YEAR}`);
+    }
+    if (targetYear > currentYear) {
+      throw httpError(400, "Không thể xem biểu đồ cho năm trong tương lai");
+    }
+    const startDate = `${targetYear}-01-01`;
+    const endDate = targetYear === currentYear ? todayYmd : `${targetYear}-12-31`;
+    return {
+      startDate,
+      endDate,
+      month: "",
+      year: targetYear,
+      currentYear,
+      todayYmd,
+    };
+  }
+
+  // period === 'year'
+  const rawStartYear = opts.startYear ? String(opts.startYear).trim() : "";
+  const rawEndYear = opts.endYear ? String(opts.endYear).trim() : "";
+  const parsedStart = rawStartYear
+    ? parseStrictYear(rawStartYear, "Năm bắt đầu")
+    : null;
+  const parsedEnd = rawEndYear
+    ? parseStrictYear(rawEndYear, "Năm kết thúc")
+    : currentYear;
+
+  if (parsedStart !== null && parsedStart < MERCHANT_MIN_YEAR) {
+    throw httpError(400, `Năm bắt đầu tối thiểu từ ${MERCHANT_MIN_YEAR}`);
+  }
+  if (parsedEnd < MERCHANT_MIN_YEAR) {
+    throw httpError(400, `Năm kết thúc tối thiểu từ ${MERCHANT_MIN_YEAR}`);
+  }
+  if (parsedEnd > currentYear) {
+    throw httpError(400, "Không thể xem biểu đồ cho năm trong tương lai");
+  }
+  if (parsedStart !== null && parsedStart > parsedEnd) {
+    throw httpError(400, "Năm bắt đầu phải nhỏ hơn hoặc bằng năm kết thúc");
+  }
+
   return {
-    startDate: rawStart < minOneYearYmd ? minOneYearYmd : rawStart,
-    endDate: todayYmd,
+    startDate: parsedStart !== null ? `${parsedStart}-01-01` : null,
+    endDate: parsedEnd === currentYear ? todayYmd : `${parsedEnd}-12-31`,
+    startYear: parsedStart,
+    endYear: parsedEnd,
+    currentYear,
+    todayYmd,
   };
 }
 
@@ -248,6 +301,43 @@ function buildRevenueChartBuckets(dailyRows, period, range, selectedMonth = "") 
     return buckets;
   }
 
+  if (period === "year") {
+    const startY = startUtc.getUTCFullYear();
+    const endY = endUtc.getUTCFullYear();
+    for (let yr = startY; yr <= endY; yr++) {
+      const yPrefix = `${yr}-`;
+      const yStart = `${yr}-01-01`;
+      const yEndRaw = `${yr}-12-31`;
+      const yEnd = yEndRaw > range.endDate ? range.endDate : yEndRaw;
+
+      let revenue = 0;
+      let grossRevenue = 0;
+      let merchantFee = 0;
+      let orderCount = 0;
+      dailyMap.forEach((val, ymd) => {
+        if (ymd.startsWith(yPrefix)) {
+          revenue += val.revenue;
+          grossRevenue += val.gross_revenue;
+          merchantFee += val.merchant_fee;
+          orderCount += val.order_count;
+        }
+      });
+
+      buckets.push({
+        key: String(yr),
+        label: String(yr),
+        fullLabel: `Năm ${yr}`,
+        startDate: yStart,
+        endDate: yEnd,
+        revenue,
+        gross_revenue: grossRevenue,
+        merchant_fee: merchantFee,
+        order_count: orderCount,
+      });
+    }
+    return buckets;
+  }
+
   let y = startUtc.getUTCFullYear();
   let m = startUtc.getUTCMonth();
   const endY = endUtc.getUTCFullYear();
@@ -275,7 +365,7 @@ function buildRevenueChartBuckets(dailyRows, period, range, selectedMonth = "") 
 
     buckets.push({
       key: ym,
-      label: `T${m + 1}/${String(y).slice(-2)}`,
+      label: `T${m + 1}/${y}`,
       fullLabel: `Tháng ${String(m + 1).padStart(2, "0")}/${y}`,
       startDate: mStart,
       endDate: mEnd,

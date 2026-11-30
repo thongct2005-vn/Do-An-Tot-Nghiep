@@ -1,7 +1,5 @@
 // transaction.repository.js: Truy vấn giao dịch, lịch sử, xuất Excel và thống kê doanh thu cho Merchant Production.
 const pool = require("../../../../config/database");
-const { httpError } = require("../../../../utils/common/http");
-const { assertDailyLimit } = require("../../../../utils/limits/dailyLimit");
 const {
   buildEffectiveTransactionTypeSql,
   buildEffectiveTransactionTypeFilterSql,
@@ -11,6 +9,7 @@ const {
   POSTPAID_PAYER_JOIN,
   FUNDING_SOURCE_SELECT,
   buildMerchantExtraFilters,
+  buildMerchantHistoryBranchFilters,
 } = require("./transaction.queries");
 
 const merchantTransactionRepository = {
@@ -106,13 +105,17 @@ const merchantTransactionRepository = {
       fundingSource = null,
     } = {},
   ) {
-    const hasCursor = Boolean(cursorId);
+    // Ép kiểu số để `pageLimit + 1` không bị nối chuỗi nếu controller truyền limit dạng string.
+    const pageLimit = Number(limit);
+    const validCursorId =
+      cursorId && String(cursorId).trim() !== "" ? String(cursorId).trim() : null;
+    const hasCursor = Boolean(validCursorId);
     const hasKeyword = Boolean(keyword && keyword.trim());
-    const hasType = Boolean(type);
-    const hasStartDate = Boolean(startDate);
-    const hasEndDate = Boolean(endDate);
-    const hasProductId = Boolean(productId);
+    const normalizedProductId =
+      productId && String(productId).trim() ? String(productId).trim() : null;
+    const hasProductId = Boolean(normalizedProductId);
     const isAsc = String(sort).toUpperCase() === "ASC";
+    const dirWord = isAsc ? "ASC" : "DESC";
     const isAmountSort = sortBy === "amount";
     const isIdSort = sortBy === "id";
 
@@ -120,56 +123,154 @@ const merchantTransactionRepository = {
       ? keyword.trim().replace(/[\\%_]/g, "\\$&")
       : null;
 
-    const baseParams = [
-      userId,
-      hasCursor,
-      cursorId,
-      limit,
-      hasKeyword,
-      safeKeyword,
-      hasStartDate,
+    const branchFilters = buildMerchantHistoryBranchFilters({
       startDate,
-      hasEndDate,
       endDate,
-      hasType,
       type,
-      hasProductId,
-      productId,
-    ];
-    const extraFilters = buildMerchantExtraFilters({
       direction,
       status,
       minAmount,
       maxAmount,
       fundingSource,
-      startIndex: baseParams.length + 1,
+      startIndex: 2,
     });
-    const params = [...baseParams, ...extraFilters.values];
-    const pCursorAmt = `$${params.length + 1}`;
-    if (isAmountSort) {
-      params.push(hasCursor ? Number(cursorAmount || 0) : 0);
+    const baseBranchParams = [userId, ...branchFilters.values];
+
+    // ---- Params cho query danh sách ----
+    const params = [...baseBranchParams];
+    const addParam = (val) => {
+      params.push(val);
+      return `$${params.length}`;
+    };
+
+    // Lấy dư 1 dòng (limit + 1) để biết còn trang sau hay không.
+    const pLimit = addParam(pageLimit + 1);
+    const pCursorId = hasCursor ? addParam(validCursorId) : null;
+    const pCursorAmt =
+      hasCursor && isAmountSort ? addParam(Number(cursorAmount || 0)) : null;
+    const pKeyword = hasKeyword ? addParam(safeKeyword) : null;
+    const pProductId = hasProductId ? addParam(normalizedProductId) : null;
+
+    // ---- Params cho query đếm (không có limit/cursor) ----
+    const countParams = [...baseBranchParams];
+    const addCountParam = (val) => {
+      countParams.push(val);
+      return `$${countParams.length}`;
+    };
+    const cKeyword = hasKeyword ? addCountParam(safeKeyword) : null;
+    const cProductId = hasProductId ? addCountParam(normalizedProductId) : null;
+
+    let cursorRefCte = "";
+    let branchCursorClause = "";
+    if (hasCursor) {
+      if (!isAmountSort && !isIdSort) {
+        cursorRefCte = `cursor_ref AS (
+        SELECT c.created_at
+          FROM transactions c
+         WHERE c.id = ${pCursorId}::varchar
+         LIMIT 1
+      ),
+      `;
+        branchCursorClause = `AND (t.created_at, t.id) ${isAsc ? ">" : "<"} ((SELECT created_at FROM cursor_ref), ${pCursorId}::varchar)`;
+      } else if (isAmountSort) {
+        branchCursorClause = isAsc
+          ? `AND (t.amount > ${pCursorAmt}::bigint OR (t.amount = ${pCursorAmt}::bigint AND (LENGTH(t.id), t.id) < (LENGTH(${pCursorId}::text), ${pCursorId}::text)))`
+          : `AND (t.amount < ${pCursorAmt}::bigint OR (t.amount = ${pCursorAmt}::bigint AND (LENGTH(t.id), t.id) < (LENGTH(${pCursorId}::text), ${pCursorId}::text)))`;
+      } else {
+        branchCursorClause = isAsc
+          ? `AND (LENGTH(t.id), t.id) > (LENGTH(${pCursorId}::text), ${pCursorId}::text)`
+          : `AND (LENGTH(t.id), t.id) < (LENGTH(${pCursorId}::text), ${pCursorId}::text)`;
+      }
     }
 
-    const cursorClause = isAmountSort
-      ? isAsc
-        ? `(t.amount > ${pCursorAmt}::bigint OR (t.amount = ${pCursorAmt}::bigint AND (LENGTH(t.id), t.id) < (LENGTH($3::text), $3::text)))`
-        : `(t.amount < ${pCursorAmt}::bigint OR (t.amount = ${pCursorAmt}::bigint AND (LENGTH(t.id), t.id) < (LENGTH($3::text), $3::text)))`
-      : isIdSort
-        ? isAsc
-          ? `(LENGTH(t.id), t.id) > (LENGTH($3::text), $3::text)`
-          : `(LENGTH(t.id), t.id) < (LENGTH($3::text), $3::text)`
-        : isAsc
-          ? `(t.created_at, LENGTH(t.id), t.id) > ((SELECT c.created_at FROM transactions c WHERE c.id = $3), LENGTH($3::text), $3::text)`
-          : `(t.created_at, LENGTH(t.id), t.id) < ((SELECT c.created_at FROM transactions c WHERE c.id = $3), LENGTH($3::text), $3::text)`;
+    // Thứ tự sắp xếp; prefix là "t." (bảng gốc) hoặc "" (CTE).
+    const buildOrderBy = (p) =>
+      isAmountSort
+        ? `${p}amount ${dirWord}, LENGTH(${p}id) DESC, ${p}id DESC`
+        : isIdSort
+          ? `LENGTH(${p}id) ${dirWord}, ${p}id ${dirWord}`
+          : `${p}created_at ${dirWord}, ${p}id ${dirWord}`;
 
-    const orderByClause = isAmountSort
-      ? `t.amount ${isAsc ? "ASC" : "DESC"}, LENGTH(t.id) DESC, t.id DESC`
+    // Cột cần mang ra khỏi nhánh để ORDER BY/LIMIT ở tầng page_tx.
+    const branchSelectCols = isAmountSort
+      ? "t.id, t.amount"
       : isIdSort
-        ? `LENGTH(t.id) ${isAsc ? "ASC" : "DESC"}, t.id ${isAsc ? "ASC" : "DESC"}`
-        : `t.created_at ${isAsc ? "ASC" : "DESC"}, LENGTH(t.id) ${isAsc ? "ASC" : "DESC"}, t.id ${isAsc ? "ASC" : "DESC"}`;
+        ? "t.id"
+        : "t.id, t.created_at";
 
-    const result = await pool.query(
-      `
+    // JOIN + điều kiện keyword/product được đẩy vào từng nhánh,
+    // nhờ đó LIMIT có thể áp dụng ngay trong nhánh (sau khi lọc).
+    const buildSearchParts = (kwPh, pidPh) => {
+      const joins = [];
+      const conds = [];
+      if (kwPh) {
+        joins.push(
+          POSTPAID_PAYER_JOIN,
+          "LEFT JOIN users su ON t.source_user_id = su.id",
+          "LEFT JOIN users du ON t.destination_user_id = du.id",
+          "LEFT JOIN linked_bank_accounts lba ON t.linked_bank_account_id = lba.id",
+          "LEFT JOIN banks b ON lba.bank_id = b.id",
+          "LEFT JOIN payment_requests pr ON pr.transaction_id = t.id",
+        );
+        conds.push(`(
+          (t.source_user_id = $1 AND du.full_name ILIKE '%' || ${kwPh} || '%')
+          OR (t.destination_user_id = $1 AND COALESCE(pp.full_name, su.full_name) ILIKE '%' || ${kwPh} || '%')
+          OR t.id ILIKE '%' || ${kwPh} || '%'
+          OR t.description ILIKE '%' || ${kwPh} || '%'
+          OR b.name ILIKE '%' || ${kwPh} || '%'
+          OR pr.order_id ILIKE '%' || ${kwPh} || '%'
+        )`);
+      } else if (pidPh) {
+        joins.push("LEFT JOIN payment_requests pr ON pr.transaction_id = t.id");
+      }
+      if (pidPh) {
+        conds.push(`EXISTS (
+          SELECT 1
+            FROM payment_request_items pri
+           WHERE pri.payment_request_id = pr.id
+             AND pri.product_id = ${pidPh}::text
+        )`);
+      }
+      return {
+        joinsSql: joins.join("\n           "),
+        whereSql: conds.map((c) => `AND ${c}`).join("\n             "),
+      };
+    };
+
+    const buildBranch = ({ selectCols, side, search, cursorSql, limitPh }) => {
+      const sideWhere =
+        side === "source"
+          ? "t.source_user_id = $1"
+          : "t.destination_user_id = $1\n             AND t.status <> 'FAILED'";
+      return `(
+          SELECT ${selectCols}
+            FROM transactions t
+            ${search.joinsSql}
+           WHERE ${sideWhere}
+             ${branchFilters.sql}
+             ${cursorSql}
+             ${search.whereSql}
+           ${limitPh ? `ORDER BY ${buildOrderBy("t.")}\n           LIMIT ${limitPh}` : ""}
+        )`;
+    };
+
+    const listSearch = buildSearchParts(pKeyword, pProductId);
+    const unionBranchesSql = `
+        ${buildBranch({ selectCols: branchSelectCols, side: "source", search: listSearch, cursorSql: branchCursorClause, limitPh: pLimit })}
+        UNION
+        ${buildBranch({ selectCols: branchSelectCols, side: "dest", search: listSearch, cursorSql: branchCursorClause, limitPh: pLimit })}`;
+
+    const cteSql = `WITH ${cursorRefCte}candidate_tx AS (${unionBranchesSql}
+      ),
+      page_tx AS (
+        SELECT *
+          FROM candidate_tx
+         ORDER BY ${buildOrderBy("")}
+         LIMIT ${pLimit}
+      )`;
+
+    const listSql = `
+      ${cteSql}
       SELECT
         t.id,
         ${buildEffectiveTransactionTypeSql("t")} AS transaction_type,
@@ -223,53 +324,46 @@ const merchantTransactionRepository = {
         END AS direction,
         CASE WHEN t.source_user_id = $1 THEN t.source_balance_before ELSE t.dest_balance_before END AS balance_before,
         CASE WHEN t.source_user_id = $1 THEN t.source_balance_after ELSE t.dest_balance_after END AS balance_after
-      FROM transactions t
+      FROM page_tx pt
+      JOIN transactions t ON t.id = pt.id
       ${POSTPAID_PAYER_JOIN}
       LEFT JOIN users su ON t.source_user_id = su.id
       LEFT JOIN users du ON t.destination_user_id = du.id
       LEFT JOIN linked_bank_accounts lba ON t.linked_bank_account_id = lba.id
       LEFT JOIN banks b ON lba.bank_id = b.id
       LEFT JOIN payment_requests pr ON pr.transaction_id = t.id
-      WHERE (t.source_user_id = $1 OR (t.destination_user_id = $1 AND t.status <> 'FAILED'))
-        AND ($2::boolean = false OR ${cursorClause})
-        AND (
-          $5::boolean = false
-          OR (
-            (t.source_user_id = $1 AND du.full_name ILIKE '%' || $6 || '%')
-            OR (t.destination_user_id = $1 AND COALESCE(pp.full_name, su.full_name) ILIKE '%' || $6 || '%')
-            OR t.id ILIKE '%' || $6 || '%'
-            OR t.description ILIKE '%' || $6 || '%'
-            OR b.name ILIKE '%' || $6 || '%'
-            OR pr.order_id ILIKE '%' || $6 || '%'
-          )
-        )
-        AND (
-          $7::boolean = false
-          OR t.created_at >= (($8::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
-        )
-        AND (
-          $9::boolean = false
-          OR t.created_at < ((($10::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-        )
-        AND ${buildEffectiveTransactionTypeFilterSql("$11", "$12", "t")}
-        AND (
-          $13::boolean = false
-          OR EXISTS (
-            SELECT 1
-            FROM payment_request_items pri
-            WHERE pri.payment_request_id = pr.id
-              AND pri.product_id = $14::text
-          )
-        )
-        ${extraFilters.sql}
-      ORDER BY ${orderByClause}
-      LIMIT $4
-      `,
-      params,
-    );
+      ORDER BY ${buildOrderBy("t.")}
+      `;
 
-    const rows = result.rows;
-    const lastRow = rows.length === limit ? rows[rows.length - 1] : null;
+    // Đếm tổng chỉ cần ở trang đầu (không cursor); dùng cùng bộ lọc, không limit.
+    let countSql = null;
+    if (!hasCursor) {
+      const countSearch = buildSearchParts(cKeyword, cProductId);
+      countSql = `
+      SELECT COUNT(*)::int AS total_count
+        FROM (
+          ${buildBranch({ selectCols: "t.id", side: "source", search: countSearch, cursorSql: "", limitPh: null })}
+          UNION
+          ${buildBranch({ selectCols: "t.id", side: "dest", search: countSearch, cursorSql: "", limitPh: null })}
+        ) matched_tx
+      `;
+    }
+
+    const [result, countResult] = await Promise.all([
+      pool.query(listSql, params),
+      countSql ? pool.query(countSql, countParams) : Promise.resolve(null),
+    ]);
+
+    const rawRows = result.rows;
+    // Query lấy limit + 1 dòng: dư 1 dòng nghĩa là còn trang sau.
+    const hasMore = rawRows.length > pageLimit;
+    const rows = hasMore ? rawRows.slice(0, pageLimit) : rawRows;
+    const lastRow = hasMore ? rows[rows.length - 1] : null;
+
+    const totalCount = !hasCursor
+      ? Number(countResult?.rows[0]?.total_count ?? rows.length)
+      : null;
+
     const nextCursor = lastRow
       ? isAmountSort
         ? `${lastRow.amount}:${lastRow.id}`
@@ -279,6 +373,7 @@ const merchantTransactionRepository = {
     return {
       transaction_list: rows,
       next_cursor: nextCursor,
+      ...(!hasCursor ? { total_count: totalCount } : {}),
     };
   },
 
@@ -402,8 +497,14 @@ const merchantTransactionRepository = {
             OR pr.order_id ILIKE '%' || $3::text || '%'
           )
         )
-        AND t.created_at >= (($4::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
-        AND t.created_at < ((($5::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        AND (
+          $4::text IS NULL
+          OR t.created_at >= (($4::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
+        )
+        AND (
+          $5::text IS NULL
+          OR t.created_at < ((($5::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        )
         AND ${buildEffectiveTransactionTypeFilterSql("$6", "$7", "t")}
         AND (
           $9::boolean = false

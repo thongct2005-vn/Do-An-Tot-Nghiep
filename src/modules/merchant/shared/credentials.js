@@ -28,6 +28,22 @@ async function cancelPending(db, id) {
   const result = await db.query("UPDATE payment_requests SET status='CANCELLED',updated_at=now() WHERE destination_user_id=$1 AND status='PENDING'", [id]);
   return result.rowCount;
 }
+async function failPendingWebhooks(db, id, credentialsRevision) {
+  // Chỉ đánh dấu FAILED các webhook PENDING thuộc đúng phiên bản API key (credentials_revision) bị thu hồi.
+  const result = await db.query(
+    `UPDATE webhook_deliveries wd
+        SET status='FAILED',
+            attempt_count=GREATEST(wd.attempt_count, wd.max_attempts),
+            last_error=$3
+       FROM payment_requests pr
+      WHERE wd.payment_request_id=pr.id
+        AND wd.merchant_id=$1
+        AND wd.status='PENDING'
+        AND pr.credentials_revision=$2`,
+    [id, credentialsRevision, 'Khóa tích hợp Merchant đã bị thu hồi'],
+  );
+  return result.rowCount;
+}
 async function assertCurrent(row, revision) {
   // Account status was checked by authentication. Preserve admitted-before-block
   // behavior; revocation/replacement is rechecked under the credential row lock.
@@ -51,12 +67,15 @@ async function mutate({ merchantId, operation, expectedRevision, adminId, reason
     }
     const required = { issue:'UNCONFIGURED', rotate:'ACTIVE', revoke:'ACTIVE', reissue:'REVOKED', reset_api:'ACTIVE', reset_secret:'ACTIVE' }[operation];
     if (!required || before.state !== required) throw httpError(409, 'Thao tác không phù hợp trạng thái khóa hiện tại');
-    if (operation !== 'revoke') await assertNoWebhook(client, merchantId);
+    // Chỉ kiểm tra webhook PENDING khi merchant tự thao tác; admin cấp/đổi lại khóa không bị chặn.
+    if (selfService && operation !== 'revoke') await assertNoWebhook(client, merchantId);
     const cancelled = await cancelPending(client, merchantId);
+    let failedWebhooks;
     let updated;
     let revealed;
     if (operation === 'revoke') {
       updated = (await client.query('UPDATE users SET credentials_revoked=true,updated_at=now() WHERE id=$1 RETURNING *',[merchantId])).rows[0];
+      failedWebhooks = await failPendingWebhooks(client, merchantId, row.credentials_revision);
     } else {
       const nextApi = operation === 'reset_secret' ? row.api_key : apiKey || await generateUniqueMerchantApiKey();
       revealed = operation === 'reset_api' ? undefined : secretKey || await generateUniqueMerchantSecretKey();
@@ -66,8 +85,13 @@ async function mutate({ merchantId, operation, expectedRevision, adminId, reason
     const after = metadata(updated);
     if (!selfService) {
       const action = {issue:'ISSUED',rotate:'ROTATED',revoke:'REVOKED',reissue:'REISSUED'}[operation];
+      const auditNewValues = {
+        ...after,
+        cancelled_payments: cancelled,
+        ...(failedWebhooks !== undefined ? { failed_webhooks: failedWebhooks } : {}),
+      };
       await client.query('INSERT INTO admin_user_change_history(admin_id,user_id,action,reason,old_values,new_values,created_at) VALUES ($1,$2,$3,$4,$5,$6,now())',
-        [adminId,merchantId,`MERCHANT_CREDENTIALS_${action}`,reason,JSON.stringify(before),JSON.stringify({...after,cancelled_payments:cancelled})]);
+        [adminId,merchantId,`MERCHANT_CREDENTIALS_${action}`,reason,JSON.stringify(before),JSON.stringify(auditNewValues)]);
     }
     await client.query('COMMIT');
     if (selfService) {
@@ -81,8 +105,13 @@ async function mutate({ merchantId, operation, expectedRevision, adminId, reason
       }
       return { rows: [operation === 'reset_api' ? {api_key:updated.api_key} : {secret_key:revealed}] };
     }
-    return {...after,cancelled_payments:cancelled,...(revealed ? {secret_key:revealed} : {})};
+    return {
+      ...after,
+      cancelled_payments: cancelled,
+      ...(failedWebhooks !== undefined ? { failed_webhooks: failedWebhooks } : {}),
+      ...(revealed ? {secret_key:revealed} : {}),
+    };
   } catch(error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
 }
-module.exports = { state, metadata, lockMerchant, assertNoWebhook, cancelPending, assertCurrent, mutate };
+module.exports = { state, metadata, lockMerchant, assertNoWebhook, cancelPending, failPendingWebhooks, assertCurrent, mutate };

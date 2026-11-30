@@ -1,5 +1,6 @@
 // transaction.service.js: Nghiệp vụ chuyển/nạp/rút, lịch sử, thống kê doanh thu, OTP giao dịch và hạn mức cho Merchant.
 const merchantTransactionRepository = require("./transaction.repository");
+const merchantAuthRepository = require("../auth/auth.repository");
 const merchantAuthService = require("../auth/auth.service");
 const otpService = require("../../../otp/otp.service");
 const tokenUtil = require("../../../../utils/auth/jwt");

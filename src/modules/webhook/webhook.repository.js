@@ -111,11 +111,18 @@ const webhookRepository = {
       await client.query("BEGIN");
       const result = await client.query(
         `WITH picked AS(
-        SELECT id FROM webhook_deliveries
-           WHERE status = 'PENDING' AND next_retry_at <= NOW()
-           ORDER BY next_retry_at
+        SELECT wd.id FROM webhook_deliveries wd
+        JOIN users u ON u.id = wd.merchant_id
+        LEFT JOIN payment_requests pr ON pr.id = wd.payment_request_id
+           WHERE wd.status = 'PENDING'
+             AND wd.next_retry_at <= NOW()
+             AND NOT (
+               COALESCE(u.credentials_revoked, false)
+               AND COALESCE(pr.credentials_revision = u.credentials_revision, false)
+             )
+           ORDER BY wd.next_retry_at
            LIMIT $1
-           FOR UPDATE SKIP LOCKED
+           FOR UPDATE OF wd SKIP LOCKED
       )
          UPDATE webhook_deliveries d
          SET next_retry_at = NOW() + ($2:: int * INTERVAL '1 second')
@@ -147,7 +154,8 @@ const webhookRepository = {
       `UPDATE webhook_deliveries
        SET status = 'SUCCESS', attempt_count = attempt_count + 1,
       last_http_status = $2, last_error = NULL, delivered_at = NOW()
-       WHERE id = $1`,
+       WHERE id = $1
+         AND status = 'PENDING'`,
       [id, httpStatus],
     );
   },
@@ -156,6 +164,7 @@ const webhookRepository = {
    * Ghi nhận 1 lần gửi webhook thất bại và lên lịch retry theo `WEBHOOK_RETRY_DELAYS_SECONDS`.
    * - Chưa vượt `maxAttempts`: giữ `PENDING` và hẹn `next_retry_at = NOW() + delay` giây.
    * - Đã đủ `maxAttempts` (`exhausted = true`): chuyển hẳn `status = 'FAILED'`, ngừng gửi lại.
+   * - Giữ `AND status = 'PENDING'` để lượt gửi đang chạy dở không ghi đè lại nếu key vừa bị thu hồi.
    */
   async markAttemptFailed(id, { attemptCount, maxAttempts, httpStatus, error }) {
     const attemptsDone = attemptCount + 1;
@@ -164,14 +173,15 @@ const webhookRepository = {
       WEBHOOK_RETRY_DELAYS_SECONDS[
         Math.min(attemptsDone - 1, WEBHOOK_RETRY_DELAYS_SECONDS.length - 1)
       ];
-    await pool.query(
+    const result = await pool.query(
       `UPDATE webhook_deliveries
        SET attempt_count = $2,
       status = $3,
       next_retry_at = NOW() + ($4:: int * INTERVAL '1 second'),
     last_http_status = $5,
       last_error = $6
-       WHERE id = $1`,
+       WHERE id = $1
+         AND status = 'PENDING'`,
       [
         id,
         attemptsDone,
@@ -181,6 +191,9 @@ const webhookRepository = {
         String(error || "").slice(0, 500),
       ],
     );
+    if (result.rowCount === 0) {
+      return { exhausted: true, delay: 0 };
+    }
     return { exhausted, delay };
   },
 };

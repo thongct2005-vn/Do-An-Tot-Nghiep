@@ -34,7 +34,6 @@ const {
   formatCycleMonthDisplay,
   toYmdStr,
   diffDaysYmd,
-  formatVnDateFromYmd,
   computeAutoAdjustedCreditLimit,
   buildMonthlyDebtReminderNotification,
   normalizePostpaidCatalog,
@@ -48,8 +47,6 @@ const {
   resolvePostpaidEntryActionFilter,
   findMatchingPostpaidActions,
 } = require("./postpaid.helpers");
-
-const POSTPAID_ENTRY_ID_RE = /^[1-9][0-9]{11,17}$/;
 
 const postpaidRepository = {
   /** Đọc và chuẩn hóa bộ 3 cấu hình hệ thống (`POSTPAID_CONFIG`, `POSTPAID_STATUS`, `POSTPAID_ENTRY_ACTIONS`). */
@@ -612,9 +609,6 @@ const postpaidRepository = {
   ) {
     const validCursorId =
       cursorId && String(cursorId).trim() !== "" ? String(cursorId).trim() : null;
-    if (validCursorId && !POSTPAID_ENTRY_ID_RE.test(validCursorId)) {
-      throw httpError(400, "cursor_id không hợp lệ");
-    }
     const hasCursor = Boolean(validCursorId);
 
     const trimmedKeyword = keyword && String(keyword).trim() ? String(keyword).trim() : null;

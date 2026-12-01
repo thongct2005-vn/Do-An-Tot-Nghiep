@@ -78,6 +78,7 @@ const productRepository = {
         AND (
           $6::boolean = false
           OR pri.name ILIKE '%' || $7 || '%'
+          OR pri.product_id ILIKE '%' || $7 || '%'
         )
       GROUP BY pri.product_id
       HAVING (

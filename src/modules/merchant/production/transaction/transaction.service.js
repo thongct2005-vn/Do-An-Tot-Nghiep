@@ -580,6 +580,9 @@ const merchantTransactionService = {
       endDate,
       limit = 20,
       offset = 0,
+      cursor,
+      cursorDate,
+      cursorValue,
       sortBy = "date",
       sort = "DESC",
       paginate = true,
@@ -596,12 +599,81 @@ const merchantTransactionService = {
     );
     const todayDate = getVnNowDate().toISOString().slice(0, 10);
 
+    const normalizedSortBy = ["date", "orders", "revenue"].includes(
+      String(sortBy || "").toLowerCase(),
+    )
+      ? String(sortBy).toLowerCase()
+      : "date";
+    const normalizedSort = String(sort || "DESC").toUpperCase() === "ASC" ? "ASC" : "DESC";
+    const rawLimit = Number(limit);
+    const resolvedLimit = paginate
+      ? Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(100, Math.floor(rawLimit))
+        : 20
+      : null;
+
+    let rawCursorDate = cursorDate;
+    let rawCursorValue = cursorValue;
+    if (!rawCursorDate && cursor !== undefined && cursor !== null && String(cursor).trim() !== "") {
+      const token = String(cursor).trim();
+      const colonIdx = token.indexOf(":");
+      if (colonIdx > 0 && normalizedSortBy !== "date") {
+        rawCursorValue = rawCursorValue ?? token.slice(0, colonIdx);
+        rawCursorDate = token.slice(colonIdx + 1);
+      } else {
+        rawCursorDate = token;
+      }
+    }
+
+    let resolvedCursorDate = null;
+    if (
+      paginate &&
+      rawCursorDate !== undefined &&
+      rawCursorDate !== null &&
+      String(rawCursorDate).trim() !== ""
+    ) {
+      const cd = String(rawCursorDate).trim();
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cd);
+      const valid =
+        Boolean(m) &&
+        (() => {
+          const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+          return (
+            dt.getUTCFullYear() === Number(m[1]) &&
+            dt.getUTCMonth() === Number(m[2]) - 1 &&
+            dt.getUTCDate() === Number(m[3])
+          );
+        })();
+      if (!valid) {
+        throw httpError(400, "Con trỏ ngày không hợp lệ");
+      }
+      resolvedCursorDate = cd;
+    }
+
+    let resolvedCursorValue = null;
+    if (resolvedCursorDate && normalizedSortBy !== "date") {
+      if (rawCursorValue === undefined || rawCursorValue === null || String(rawCursorValue).trim() === "") {
+        throw httpError(400, "Thiếu giá trị con trỏ sắp xếp");
+      }
+      const numVal = Number(rawCursorValue);
+      if (!Number.isFinite(numVal)) {
+        throw httpError(400, "Giá trị con trỏ sắp xếp không hợp lệ");
+      }
+      resolvedCursorValue = numVal;
+    }
+
     const data = await merchantTransactionRepository.getMerchantStats(userId, {
       startDate: startDay,
       endDate: endDay,
+      sortBy: normalizedSortBy,
+      sort: normalizedSort,
+      cursorDate: resolvedCursorDate,
+      cursorValue: resolvedCursorValue,
+      limit: resolvedLimit || 20,
+      paginate,
     });
 
-    const mappedRows = (data.daily_stats || []).map((row) => ({
+    const mapRow = (row) => ({
       date: row.date_str,
       revenue: Number(row.revenue),
       gross_revenue: Number(row.gross_revenue),
@@ -610,8 +682,40 @@ const merchantTransactionService = {
       refunded_count: Number(row.refunded_count || 0),
       refunded_amount: Number(row.refunded_amount || 0),
       refunded_merchant_fee: Number(row.refunded_merchant_fee || 0),
-    }));
+    });
 
+    const buildCursorResponse = (pageRows, hasMore) => {
+      const last = hasMore && pageRows.length > 0 ? pageRows[pageRows.length - 1] : null;
+      const nextCursorDate = last ? last.date : null;
+      const nextCursorValue =
+        last && normalizedSortBy !== "date"
+          ? normalizedSortBy === "orders"
+            ? last.order_count
+            : last.revenue
+          : null;
+      const nextCursor = last
+        ? normalizedSortBy === "date"
+          ? nextCursorDate
+          : `${nextCursorValue}:${nextCursorDate}`
+        : null;
+      return {
+        has_more: Boolean(hasMore),
+        next_cursor: nextCursor,
+        next_cursor_date: nextCursorDate,
+        next_cursor_value: nextCursorValue,
+      };
+    };
+
+    if (data.paginated && !data.summary) {
+      const pageRows = (data.daily_stats || []).map(mapRow);
+      return {
+        limit: resolvedLimit,
+        ...buildCursorResponse(pageRows, Boolean(data.has_more)),
+        daily_stats: pageRows,
+      };
+    }
+
+    const mappedRows = (data.daily_stats || []).map(mapRow);
     const earliestDate = mappedRows[0]?.date || null;
 
     let peakRow = null;
@@ -624,14 +728,7 @@ const merchantTransactionService = {
       ? mappedRows.filter((r) => r.revenue === lowRow.revenue).length
       : 0;
 
-    const normalizedSortBy = ["date", "orders", "revenue"].includes(
-      String(sortBy || "").toLowerCase(),
-    )
-      ? String(sortBy).toLowerCase()
-      : "date";
-    const normalizedSort = String(sort || "DESC").toUpperCase() === "ASC" ? "ASC" : "DESC";
     const dir = normalizedSort === "ASC" ? 1 : -1;
-
     const sortedRows = [...mappedRows].sort((a, b) => {
       let cmp = 0;
       if (normalizedSortBy === "orders") {
@@ -645,23 +742,45 @@ const merchantTransactionService = {
       return String(b.date).localeCompare(String(a.date));
     });
 
+    if (paginate && resolvedCursorDate) {
+      const filteredRows = sortedRows.filter((r) => {
+        if (normalizedSortBy === "date") {
+          return normalizedSort === "ASC"
+            ? r.date > resolvedCursorDate
+            : r.date < resolvedCursorDate;
+        }
+        const metric = normalizedSortBy === "orders" ? r.order_count : r.revenue;
+        const afterMetric =
+          normalizedSort === "ASC"
+            ? metric > resolvedCursorValue
+            : metric < resolvedCursorValue;
+        return (
+          afterMetric ||
+          (metric === resolvedCursorValue && r.date < resolvedCursorDate)
+        );
+      });
+      const pageRows = filteredRows.slice(0, resolvedLimit);
+      const hasMore = filteredRows.length > pageRows.length;
+      return {
+        limit: resolvedLimit,
+        ...buildCursorResponse(pageRows, hasMore),
+        daily_stats: pageRows,
+      };
+    }
+
     const totalDays = sortedRows.length;
-    const rawLimit = Number(limit);
-    const resolvedLimit = paginate
-      ? Number.isFinite(rawLimit) && rawLimit >= 1
-        ? Math.min(100, Math.floor(rawLimit))
-        : 20
-      : totalDays;
+    const finalLimit = paginate ? resolvedLimit : totalDays;
     const rawOffset = Number(offset);
     const resolvedOffset =
       paginate && Number.isFinite(rawOffset) && rawOffset >= 0
         ? Math.floor(rawOffset)
         : 0;
     const pageRows = paginate
-      ? sortedRows.slice(resolvedOffset, resolvedOffset + resolvedLimit)
+      ? sortedRows.slice(resolvedOffset, resolvedOffset + finalLimit)
       : sortedRows;
     const hasMore = paginate && resolvedOffset + pageRows.length < totalDays;
     const nextOffset = hasMore ? resolvedOffset + pageRows.length : null;
+    const cursorMeta = buildCursorResponse(pageRows, hasMore);
 
     return {
       start_date: startDay || earliestDate,
@@ -679,11 +798,11 @@ const merchantTransactionService = {
       peak_day: peakRow,
       low_day: lowRow,
       low_tie_count: lowTieCount,
-      limit: resolvedLimit,
+      limit: finalLimit,
       offset: resolvedOffset,
       total_days: totalDays,
-      has_more: hasMore,
       next_offset: nextOffset,
+      ...cursorMeta,
       daily_stats: pageRows,
     };
   },

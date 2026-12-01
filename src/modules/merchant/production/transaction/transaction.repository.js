@@ -105,8 +105,8 @@ const merchantTransactionRepository = {
       fundingSource = null,
     } = {},
   ) {
-    // Ép kiểu số để `pageLimit + 1` không bị nối chuỗi nếu controller truyền limit dạng string.
-    const pageLimit = Number(limit);
+    // Ép kiểu số và chặn giá trị không hợp lệ để `pageLimit + 1` không thành NaN.
+    const pageLimit = Math.max(1, Number(limit) || 20);
     const validCursorId =
       cursorId && String(cursorId).trim() !== "" ? String(cursorId).trim() : null;
     const hasCursor = Boolean(validCursorId);
@@ -614,6 +614,66 @@ const merchantTransactionRepository = {
     return transactionRepository.getCurrentMonthSummary(userId);
   },
 
+  buildDailyRevenueCteSql({ rawTxConditionSql, scopeRefundToRawTx = false } = {}) {
+    const refundScope = scopeRefundToRawTx
+      ? "AND pe.ref_tx_id = ANY(SELECT id::text FROM raw_tx)"
+      : "AND pe.ref_tx_id IS NOT NULL";
+    const reversalScope = scopeRefundToRawTx
+      ? "AND (r.new_values->>'original_transaction_id') = ANY(SELECT id::text FROM raw_tx)"
+      : "AND (r.new_values->>'original_transaction_id') IS NOT NULL";
+
+    return `
+      raw_tx AS (
+        SELECT
+          t.id,
+          t.created_at,
+          t.amount::bigint AS amount,
+          COALESCE(t.merchant_fee, 0)::bigint AS merchant_fee
+        FROM transactions t
+        WHERE ${rawTxConditionSql}
+      ),
+      pe_ref AS (
+        SELECT pe.ref_tx_id, SUM(pe.amount)::bigint AS pe_amt
+        FROM postpaid_entries pe
+        WHERE pe.action = 'REFUND'
+          ${refundScope}
+        GROUP BY pe.ref_tx_id
+      ),
+      rev_op AS (
+        SELECT (r.new_values->>'original_transaction_id') AS tx_id,
+               MAX((r.new_values->>'amount')::bigint)::bigint AS rev_amt
+        FROM admin_user_change_history r
+        WHERE r.action = 'ADMIN_OP_REVERSAL'
+          ${reversalScope}
+        GROUP BY (r.new_values->>'original_transaction_id')
+      ),
+      base_tx AS (
+        SELECT
+          rt.created_at,
+          rt.amount,
+          rt.merchant_fee,
+          LEAST(rt.amount, GREATEST(COALESCE(pr.pe_amt, 0), COALESCE(rv.rev_amt, 0)))::bigint AS refunded_amount
+        FROM raw_tx rt
+        LEFT JOIN pe_ref pr ON pr.ref_tx_id = rt.id::text
+        LEFT JOIN rev_op rv ON rv.tx_id = rt.id::text
+      )
+    `;
+  },
+
+  DAILY_REVENUE_SELECT_SQL: `
+    SELECT
+      TO_CHAR(b.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS date_str,
+      COALESCE(SUM(b.amount - b.merchant_fee - b.refunded_amount), 0)::bigint AS revenue,
+      COALESCE(SUM(GREATEST(0, b.amount - b.refunded_amount)), 0)::bigint AS gross_revenue,
+      COALESCE(SUM(b.merchant_fee), 0)::bigint AS merchant_fee,
+      COUNT(*) FILTER (WHERE b.refunded_amount = 0)::int AS order_count,
+      COUNT(*) FILTER (WHERE b.refunded_amount > 0)::int AS refunded_count,
+      COALESCE(SUM(b.refunded_amount), 0)::bigint AS refunded_amount,
+      COALESCE(SUM(CASE WHEN b.refunded_amount > 0 THEN b.merchant_fee ELSE 0 END), 0)::bigint AS refunded_merchant_fee
+    FROM base_tx b
+    GROUP BY date_str
+  `,
+
   async getDailyRevenueStats(
     userId,
     { startDate = null, endDate = null } = {},
@@ -621,55 +681,27 @@ const merchantTransactionRepository = {
     const hasStartDate = Boolean(startDate);
     const hasEndDate = Boolean(endDate);
 
+    const ctes = this.buildDailyRevenueCteSql({
+      rawTxConditionSql: `
+        t.destination_user_id = $1
+        AND t.transaction_type = 'PAYMENT'
+        AND t.status = 'SUCCESS'
+        AND (
+          $2::boolean = false
+          OR t.created_at >= (($3::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
+        )
+        AND (
+          $4::boolean = false
+          OR t.created_at < ((($5::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        )
+      `,
+      scopeRefundToRawTx: false,
+    });
+
     const dailyResult = await pool.query(
       `
-      WITH base_tx AS (
-        SELECT
-          t.id,
-          t.created_at,
-          t.amount::bigint AS amount,
-          COALESCE(t.merchant_fee, 0)::bigint AS merchant_fee,
-          LEAST(
-            t.amount,
-            GREATEST(
-              COALESCE((
-                SELECT SUM(pe.amount)::bigint
-                FROM postpaid_entries pe
-                WHERE pe.ref_tx_id = t.id::text
-                  AND pe.action = 'REFUND'
-              ), 0),
-              COALESCE((
-                SELECT MAX((r.new_values->>'amount')::bigint)
-                FROM admin_user_change_history r
-                WHERE r.action = 'ADMIN_OP_REVERSAL'
-                  AND (r.new_values->>'original_transaction_id') = t.id::text
-              ), 0)
-            )
-          )::bigint AS refunded_amount
-        FROM transactions t
-        WHERE t.destination_user_id = $1
-          AND t.transaction_type = 'PAYMENT'
-          AND t.status = 'SUCCESS'
-          AND (
-            $2::boolean = false
-            OR t.created_at >= (($3::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
-          )
-          AND (
-            $4::boolean = false
-            OR t.created_at < ((($5::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
-          )
-      )
-      SELECT
-        TO_CHAR(b.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS date_str,
-        COALESCE(SUM(b.amount - b.merchant_fee - b.refunded_amount), 0)::bigint AS revenue,
-        COALESCE(SUM(GREATEST(0, b.amount - b.refunded_amount)), 0)::bigint AS gross_revenue,
-        COALESCE(SUM(b.merchant_fee), 0)::bigint AS merchant_fee,
-        COUNT(*) FILTER (WHERE b.refunded_amount = 0)::int AS order_count,
-        COUNT(*) FILTER (WHERE b.refunded_amount > 0)::int AS refunded_count,
-        COALESCE(SUM(b.refunded_amount), 0)::bigint AS refunded_amount,
-        COALESCE(SUM(CASE WHEN b.refunded_amount > 0 THEN b.merchant_fee ELSE 0 END), 0)::bigint AS refunded_merchant_fee
-      FROM base_tx b
-      GROUP BY date_str
+      WITH ${ctes}
+      ${this.DAILY_REVENUE_SELECT_SQL}
       ORDER BY date_str ASC
       `,
       [userId, hasStartDate, startDate, hasEndDate, endDate],
@@ -678,7 +710,185 @@ const merchantTransactionRepository = {
     return dailyResult.rows;
   },
 
-  async getMerchantStats(userId, { startDate = null, endDate = null } = {}) {
+  async getDailyRevenueStatsCursorPage(
+    userId,
+    {
+      startDate = null,
+      endDate = null,
+      sortBy = "date",
+      sort = "DESC",
+      cursorDate = null,
+      cursorValue = null,
+      limit = 20,
+    } = {},
+  ) {
+    const isAsc = String(sort || "DESC").toUpperCase() === "ASC";
+    const safeSort = isAsc ? "ASC" : "DESC";
+    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 20));
+    const fetchLimit = safeLimit + 1;
+    const normSortBy = ["date", "orders", "revenue"].includes(
+      String(sortBy || "").toLowerCase(),
+    )
+      ? String(sortBy).toLowerCase()
+      : "date";
+
+    if (normSortBy === "date") {
+      const startCond =
+        "AND ($2::text IS NULL OR t.created_at >= (($2::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')";
+      const endCond =
+        "AND ($3::text IS NULL OR t.created_at < ((($3::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))";
+      const anchorCursorCond = isAsc
+        ? "AND ($4::text IS NULL OR t.created_at >= ((($4::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))"
+        : "AND ($4::text IS NULL OR t.created_at < (($4::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')";
+      const stepCursorCond = isAsc
+        ? "AND t.created_at >= ((dc.day_date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')"
+        : "AND t.created_at < (dc.day_date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')";
+
+      const ctes = this.buildDailyRevenueCteSql({
+        rawTxConditionSql: `
+          EXISTS (SELECT 1 FROM bounds bd WHERE bd.min_day IS NOT NULL)
+          AND t.destination_user_id = $1
+          AND t.transaction_type = 'PAYMENT'
+          AND t.status = 'SUCCESS'
+          AND t.created_at >= ((SELECT min_day FROM bounds)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          AND t.created_at < (((SELECT max_day FROM bounds) + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          ${startCond}
+          ${endCond}
+        `,
+        scopeRefundToRawTx: true,
+      });
+
+      const res = await pool.query(
+        `
+        WITH RECURSIVE day_cursor AS (
+          SELECT
+            1 AS step,
+            (
+              SELECT (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              FROM transactions t
+              WHERE t.destination_user_id = $1
+                AND t.transaction_type = 'PAYMENT'
+                AND t.status = 'SUCCESS'
+                ${startCond}
+                ${endCond}
+                ${anchorCursorCond}
+              ORDER BY t.created_at ${safeSort}
+              LIMIT 1
+            ) AS day_date
+          UNION ALL
+          SELECT
+            dc.step + 1,
+            (
+              SELECT (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              FROM transactions t
+              WHERE t.destination_user_id = $1
+                AND t.transaction_type = 'PAYMENT'
+                AND t.status = 'SUCCESS'
+                ${startCond}
+                ${endCond}
+                ${stepCursorCond}
+              ORDER BY t.created_at ${safeSort}
+              LIMIT 1
+            )
+          FROM day_cursor dc
+          WHERE dc.day_date IS NOT NULL
+            AND dc.step < $5::int
+        ),
+        bounds AS (
+          SELECT MIN(day_date) AS min_day, MAX(day_date) AS max_day
+          FROM day_cursor
+          WHERE day_date IS NOT NULL
+        ),
+        ${ctes}
+        ${this.DAILY_REVENUE_SELECT_SQL}
+        ORDER BY date_str ${safeSort}
+        LIMIT $5::int
+        `,
+        [userId, startDate || null, endDate || null, cursorDate || null, fetchLimit],
+      );
+
+      const rows = res.rows;
+      const hasMore = rows.length > safeLimit;
+      return {
+        paginated: true,
+        daily_stats: hasMore ? rows.slice(0, safeLimit) : rows,
+        has_more: hasMore,
+      };
+    }
+
+    const metricCol = normSortBy === "orders" ? "order_count" : "revenue";
+    const cmpOp = isAsc ? ">" : "<";
+    const ctes = this.buildDailyRevenueCteSql({
+      rawTxConditionSql: `
+        t.destination_user_id = $1
+        AND t.transaction_type = 'PAYMENT'
+        AND t.status = 'SUCCESS'
+        AND ($2::text IS NULL OR t.created_at >= (($2::text)::date)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        AND ($3::text IS NULL OR t.created_at < ((($3::text)::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))
+      `,
+      scopeRefundToRawTx: false,
+    });
+
+    const res = await pool.query(
+      `
+      WITH ${ctes},
+      daily_rows AS (
+        ${this.DAILY_REVENUE_SELECT_SQL}
+      )
+      SELECT *
+      FROM daily_rows
+      WHERE (
+        $4::text IS NULL
+        OR ${metricCol} ${cmpOp} $5::bigint
+        OR (${metricCol} = $5::bigint AND date_str < $4::text)
+      )
+      ORDER BY ${metricCol} ${safeSort}, date_str DESC
+      LIMIT $6::int
+      `,
+      [
+        userId,
+        startDate || null,
+        endDate || null,
+        cursorDate || null,
+        cursorDate ? Number(cursorValue || 0) : 0,
+        fetchLimit,
+      ],
+    );
+
+    const rows = res.rows;
+    const hasMore = rows.length > safeLimit;
+    return {
+      paginated: true,
+      daily_stats: hasMore ? rows.slice(0, safeLimit) : rows,
+      has_more: hasMore,
+    };
+  },
+
+  async getMerchantStats(
+    userId,
+    {
+      startDate = null,
+      endDate = null,
+      sortBy = "date",
+      sort = "DESC",
+      cursorDate = null,
+      cursorValue = null,
+      limit = 20,
+      paginate = true,
+    } = {},
+  ) {
+    if (paginate && cursorDate) {
+      return this.getDailyRevenueStatsCursorPage(userId, {
+        startDate,
+        endDate,
+        sortBy,
+        sort,
+        cursorDate,
+        cursorValue,
+        limit,
+      });
+    }
+
     const dailyRows = await this.getDailyRevenueStats(userId, {
       startDate,
       endDate,

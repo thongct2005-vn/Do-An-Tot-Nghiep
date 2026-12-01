@@ -366,6 +366,9 @@ const merchantTransactionController = {
         end_date: endDate,
         limit,
         offset,
+        cursor,
+        cursor_date: cursorDate,
+        cursor_value: cursorValue,
         sort_by: sortBy,
         sort,
       } = req.query;
@@ -375,6 +378,9 @@ const merchantTransactionController = {
         endDate,
         limit,
         offset,
+        cursor,
+        cursorDate,
+        cursorValue,
         sortBy,
         sort,
       });

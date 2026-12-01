@@ -361,11 +361,28 @@ const merchantTransactionController = {
   async getMerchantStats(req, res, next) {
     try {
       const { user_id: userId } = req.user;
-      const { start_date: startDate, end_date: endDate } = req.query;
+      const {
+        start_date: startDate,
+        end_date: endDate,
+        limit,
+        offset,
+        cursor,
+        cursor_date: cursorDate,
+        cursor_value: cursorValue,
+        sort_by: sortBy,
+        sort,
+      } = req.query;
 
       const result = await merchantTransactionService.getMerchantStats(userId, {
         startDate,
         endDate,
+        limit,
+        offset,
+        cursor,
+        cursorDate,
+        cursorValue,
+        sortBy,
+        sort,
       });
       return successResponse(
         res,
@@ -381,11 +398,20 @@ const merchantTransactionController = {
   async getRevenueChart(req, res, next) {
     try {
       const { user_id: userId } = req.user;
-      const { period, month } = req.query;
+      const {
+        period,
+        month,
+        year,
+        start_year: startYear,
+        end_year: endYear,
+      } = req.query;
 
       const result = await merchantTransactionService.getRevenueChart(userId, {
         period,
         month,
+        year,
+        startYear,
+        endYear,
       });
       return successResponse(
         res,

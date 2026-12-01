@@ -15,7 +15,7 @@ const SAMPLE_OVERDUE_AMOUNT_VND = 1000000;
 const POSTPAID_CONFIG_METADATA = Object.freeze({
   label: "Cấu hình Ví trả sau (BNPL)",
   effective_scope:
-    "Áp dụng cho lượt mở ví trả sau mới và các lượt chạy job chốt sao kê / tính phí sắp tới theo múi giờ Việt Nam (UTC+7); không hồi tố các sao kê đã chốt.",
+    "Áp dụng cho lượt mở ví trả sau mới và các lượt chạy job chốt sao kê / tính phí sắp tới; không hồi tố các sao kê đã chốt.",
 });
 
 function extractConfigPayload(rawBody) {

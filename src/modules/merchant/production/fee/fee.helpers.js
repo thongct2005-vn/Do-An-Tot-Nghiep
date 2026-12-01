@@ -10,7 +10,7 @@ const {
 const FEE_PLANS = ["PER_TRANSACTION"];
 
 const PLAN_NAMES = {
-  PER_TRANSACTION: "Thu phí theo từng giao dịch (lũy tiến)",
+  PER_TRANSACTION: "Thu phí theo từng giao dịch",
 };
 
 function formatVnDateOnly(dateInput) {
@@ -86,7 +86,7 @@ function buildFormattedTiers(feeConfig) {
   });
 }
 
-function formatPlanList(feeConfig, currentPlan, pendingPlan) {
+function formatPlanList(feeConfig, currentPlan = "PER_TRANSACTION") {
   const perTx = feeConfig.PER_TRANSACTION;
   const formattedTiers = buildFormattedTiers(feeConfig);
   const percent = Number((perTx.percent_bps / 100).toFixed(2));
@@ -123,7 +123,6 @@ function formatPlanList(feeConfig, currentPlan, pendingPlan) {
       tiers: formattedTiers,
       summary: `${tierText} (tối thiểu ${formatVnd(perTx.min_fee)}${maxText}${thresholdText})`,
       is_current: (currentPlan || "PER_TRANSACTION") === "PER_TRANSACTION",
-      is_pending: pendingPlan === "PER_TRANSACTION",
     },
   ];
 }
@@ -201,7 +200,7 @@ function buildStatusResponse({
       ? formatScheduleSummary(upcomingSchedule, systemConfig || feeConfig)
       : null,
     withdraw_quota: withdrawQuota,
-    available_plans: formatPlanList(feeConfig, currentPlan, null),
+    available_plans: formatPlanList(feeConfig, currentPlan),
   };
 }
 

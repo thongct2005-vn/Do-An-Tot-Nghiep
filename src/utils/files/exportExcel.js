@@ -47,7 +47,7 @@ const num = (v) => {
 // created_at là thời điểm UTC; cộng 7 giờ để ô Excel hiển thị đúng giờ Việt Nam
 const toVnDate = (value) => new Date(new Date(value).getTime() + VN_OFFSET_MS);
 
-const formatDay = (ymd) => ymd.split("-").reverse().join("/");
+const formatDay = (ymd) => (ymd ? String(ymd).split("-").reverse().join("/") : "");
 
 function formatVnNow() {
   const d = new Date(Date.now() + VN_OFFSET_MS).toISOString(); // 2026-11-04T10:15:00.000Z
@@ -139,7 +139,15 @@ async function buildTransactionsXlsx({ rows, startDate, endDate, filters = [] })
   title.alignment = { vertical: "middle" };
   ws.getRow(1).height = 26;
 
-  let periodText = `Khoảng thời gian: ${formatDay(startDate)} - ${formatDay(endDate)}`;
+  const rangeText =
+    startDate && endDate
+      ? `${formatDay(startDate)} - ${formatDay(endDate)}`
+      : startDate
+        ? `Từ ${formatDay(startDate)}`
+        : endDate
+          ? `Đến ${formatDay(endDate)}`
+          : "Tất cả thời gian";
+  let periodText = `Khoảng thời gian: ${rangeText}`;
   if (filters.length) periodText += `  |  Bộ lọc: ${filters.join(", ")}`;
   ws.getCell(2, 1).value = periodText;
   ws.getCell(3, 1).value = `Ngày xuất: ${formatVnNow()} (giờ Việt Nam)`;
@@ -209,6 +217,15 @@ async function buildTransactionsXlsx({ rows, startDate, endDate, filters = [] })
 }
 
 function buildExportFileName(startDate, endDate) {
+  if (!startDate && !endDate) {
+    return "lich-su-giao-dich_tat-ca.xlsx";
+  }
+  if (startDate && !endDate) {
+    return `lich-su-giao-dich_tu_${startDate.replace(/-/g, "")}.xlsx`;
+  }
+  if (!startDate && endDate) {
+    return `lich-su-giao-dich_den_${endDate.replace(/-/g, "")}.xlsx`;
+  }
   return `lich-su-giao-dich_${startDate.replace(/-/g, "")}_${endDate.replace(/-/g, "")}.xlsx`;
 }
 
@@ -281,7 +298,15 @@ async function buildPostpaidEntriesXlsx({ rows, startDate, endDate, filters = []
   title.alignment = { vertical: "middle" };
   ws.getRow(1).height = 26;
 
-  let periodText = `Khoảng thời gian: ${formatDay(startDate)} - ${formatDay(endDate)}`;
+  const rangeText =
+    startDate && endDate
+      ? `${formatDay(startDate)} - ${formatDay(endDate)}`
+      : startDate
+        ? `Từ ${formatDay(startDate)}`
+        : endDate
+          ? `Đến ${formatDay(endDate)}`
+          : "Tất cả thời gian";
+  let periodText = `Khoảng thời gian: ${rangeText}`;
   if (filters.length) periodText += `  |  Bộ lọc: ${filters.join(", ")}`;
   ws.getCell(2, 1).value = periodText;
   ws.getCell(3, 1).value = `Ngày xuất: ${formatVnNow()} (giờ Việt Nam)`;

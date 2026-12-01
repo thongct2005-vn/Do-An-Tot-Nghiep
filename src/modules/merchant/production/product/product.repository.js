@@ -60,6 +60,7 @@ const productRepository = {
         SUM(${itemGrossExpr})::bigint AS gross_revenue,
         SUM(${itemFeeExpr})::bigint AS total_merchant_fee,
         SUM(${itemNetExpr})::bigint AS total_revenue
+        ${!hasCursor ? ", COUNT(*) OVER()::int AS _total_products" : ""}
       FROM payment_request_items pri
       JOIN payment_requests pr ON pri.payment_request_id = pr.id
       LEFT JOIN transactions t ON t.id = pr.transaction_id
@@ -77,6 +78,7 @@ const productRepository = {
         AND (
           $6::boolean = false
           OR pri.name ILIKE '%' || $7 || '%'
+          OR pri.product_id ILIKE '%' || $7 || '%'
         )
       GROUP BY pri.product_id
       HAVING (
@@ -121,9 +123,31 @@ const productRepository = {
       ],
     );
 
+    const rawItems = result.rows;
+    const totalProducts = !hasCursor
+      ? rawItems.length > 0 && rawItems[0]._total_products !== undefined
+        ? Number(rawItems[0]._total_products)
+        : rawItems.length
+      : null;
+    const items = rawItems.map(({ _total_products, ...rest }) => rest);
+
     return {
-      items: result.rows,
+      items,
+      ...(!hasCursor ? { total_products: totalProducts } : {}),
     };
+  },
+
+  async getEarliestPaidDate(userId) {
+    const result = await pool.query(
+      `SELECT TO_CHAR(MIN(pr.paid_at) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS earliest_date
+         FROM payment_request_items pri
+         JOIN payment_requests pr ON pri.payment_request_id = pr.id
+        WHERE pr.destination_user_id = $1
+          AND pr.status = 'SUCCESS'
+          AND pr.paid_at IS NOT NULL`,
+      [userId],
+    );
+    return result.rows[0]?.earliest_date || null;
   },
 };
 

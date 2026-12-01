@@ -30,8 +30,10 @@ const {
 } = require("../../../../utils/limits/userLimitsService");
 const userRepository = require("../../../user/user.repository");
 const {
-  resolveExportRange,
-  resolveOneYearRange,
+  MERCHANT_MIN_YEAR,
+  getVnNowDate,
+  resolveUnboundedDateRange,
+  resolveMerchantExportRange,
 } = require("../../../../utils/common/dateRange");
 const {
   buildTransactionsXlsx,
@@ -240,7 +242,7 @@ const merchantTransactionService = {
       throw httpError(400, "Thiếu thông tin để xuất lịch sử giao dịch");
     }
 
-    const range = resolveExportRange(startDate, endDate);
+    const range = resolveMerchantExportRange(startDate, endDate);
     const normalizedKeyword = keyword && keyword.trim() ? keyword.trim() : null;
     const normalizedProductId = normalizeProductIdFilter(productId);
     const { type: normalizedType, direction: normalizedDirection } =
@@ -362,9 +364,10 @@ const merchantTransactionService = {
     }
 
     const historyPageLimit = await getPositiveIntConfig("HISTORY_PAGE_LIMIT", pool);
+    const maxLimitCap = Math.max(historyPageLimit, 50);
     const maxLimit = Math.min(
-      Number(limit) || historyPageLimit,
-      historyPageLimit,
+      Math.max(Number(limit) || historyPageLimit, 1),
+      maxLimitCap,
     );
     const normalizedKeyword = keyword && keyword.trim() ? keyword.trim() : null;
     const normalizedProductId = normalizeProductIdFilter(productId);
@@ -415,15 +418,11 @@ const merchantTransactionService = {
       parsedCursorId = txIdPart;
     }
 
-    // Ngày được giữ dạng chuỗi YYYY-MM-DD, repository sẽ tính theo giờ Việt Nam
-    const { startDate: startDay, endDate: endDay } = resolveOneYearRange(
+    // Ngày được giữ dạng chuỗi YYYY-MM-DD, repository sẽ tính theo giờ Việt Nam (không giới hạn 1 năm)
+    const { startDate: startDay, endDate: endDay } = resolveUnboundedDateRange(
       startDate,
       endDate,
-      {
-        defaultToOneYear: true,
-        tooOldMessage:
-          "Chỉ có thể xem lịch sử giao dịch trong vòng 1 năm gần nhất",
-      },
+      { defaultToAllTime: true },
     );
 
     const result = await merchantTransactionRepository.getTransferHistory(
@@ -574,27 +573,220 @@ const merchantTransactionService = {
     };
   },
 
-  async getMerchantStats(userId, { startDate, endDate }) {
+  async getMerchantStats(
+    userId,
+    {
+      startDate,
+      endDate,
+      limit = 20,
+      offset = 0,
+      cursor,
+      cursorDate,
+      cursorValue,
+      sortBy = "date",
+      sort = "DESC",
+      paginate = true,
+    } = {},
+  ) {
     if (!userId) {
       throw httpError(400, "Thiếu thông tin người dùng");
     }
 
-    const { startDate: startDay, endDate: endDay } = resolveOneYearRange(
+    const { startDate: startDay, endDate: endDay } = resolveUnboundedDateRange(
       startDate,
       endDate,
-      {
-        defaultToOneYear: true,
-        tooOldMessage:
-          "Chỉ có thể xem thống kê doanh thu trong vòng 1 năm gần nhất",
-      },
+      { defaultToAllTime: true },
     );
+    const todayDate = getVnNowDate().toISOString().slice(0, 10);
+
+    const normalizedSortBy = ["date", "orders", "revenue"].includes(
+      String(sortBy || "").toLowerCase(),
+    )
+      ? String(sortBy).toLowerCase()
+      : "date";
+    const normalizedSort = String(sort || "DESC").toUpperCase() === "ASC" ? "ASC" : "DESC";
+    const rawLimit = Number(limit);
+    const resolvedLimit = paginate
+      ? Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(100, Math.floor(rawLimit))
+        : 20
+      : null;
+
+    let rawCursorDate = cursorDate;
+    let rawCursorValue = cursorValue;
+    if (!rawCursorDate && cursor !== undefined && cursor !== null && String(cursor).trim() !== "") {
+      const token = String(cursor).trim();
+      const colonIdx = token.indexOf(":");
+      if (colonIdx > 0 && normalizedSortBy !== "date") {
+        rawCursorValue = rawCursorValue ?? token.slice(0, colonIdx);
+        rawCursorDate = token.slice(colonIdx + 1);
+      } else {
+        rawCursorDate = token;
+      }
+    }
+
+    let resolvedCursorDate = null;
+    if (
+      paginate &&
+      rawCursorDate !== undefined &&
+      rawCursorDate !== null &&
+      String(rawCursorDate).trim() !== ""
+    ) {
+      const cd = String(rawCursorDate).trim();
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cd);
+      const valid =
+        Boolean(m) &&
+        (() => {
+          const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+          return (
+            dt.getUTCFullYear() === Number(m[1]) &&
+            dt.getUTCMonth() === Number(m[2]) - 1 &&
+            dt.getUTCDate() === Number(m[3])
+          );
+        })();
+      if (!valid) {
+        throw httpError(400, "Con trỏ ngày không hợp lệ");
+      }
+      resolvedCursorDate = cd;
+    }
+
+    let resolvedCursorValue = null;
+    if (resolvedCursorDate && normalizedSortBy !== "date") {
+      if (rawCursorValue === undefined || rawCursorValue === null || String(rawCursorValue).trim() === "") {
+        throw httpError(400, "Thiếu giá trị con trỏ sắp xếp");
+      }
+      const numVal = Number(rawCursorValue);
+      if (!Number.isFinite(numVal)) {
+        throw httpError(400, "Giá trị con trỏ sắp xếp không hợp lệ");
+      }
+      resolvedCursorValue = numVal;
+    }
 
     const data = await merchantTransactionRepository.getMerchantStats(userId, {
       startDate: startDay,
       endDate: endDay,
+      sortBy: normalizedSortBy,
+      sort: normalizedSort,
+      cursorDate: resolvedCursorDate,
+      cursorValue: resolvedCursorValue,
+      limit: resolvedLimit || 20,
+      paginate,
     });
 
+    const mapRow = (row) => ({
+      date: row.date_str,
+      revenue: Number(row.revenue),
+      gross_revenue: Number(row.gross_revenue),
+      merchant_fee: Number(row.merchant_fee),
+      order_count: Number(row.order_count),
+      refunded_count: Number(row.refunded_count || 0),
+      refunded_amount: Number(row.refunded_amount || 0),
+      refunded_merchant_fee: Number(row.refunded_merchant_fee || 0),
+    });
+
+    const buildCursorResponse = (pageRows, hasMore) => {
+      const last = hasMore && pageRows.length > 0 ? pageRows[pageRows.length - 1] : null;
+      const nextCursorDate = last ? last.date : null;
+      const nextCursorValue =
+        last && normalizedSortBy !== "date"
+          ? normalizedSortBy === "orders"
+            ? last.order_count
+            : last.revenue
+          : null;
+      const nextCursor = last
+        ? normalizedSortBy === "date"
+          ? nextCursorDate
+          : `${nextCursorValue}:${nextCursorDate}`
+        : null;
+      return {
+        has_more: Boolean(hasMore),
+        next_cursor: nextCursor,
+        next_cursor_date: nextCursorDate,
+        next_cursor_value: nextCursorValue,
+      };
+    };
+
+    if (data.paginated && !data.summary) {
+      const pageRows = (data.daily_stats || []).map(mapRow);
+      return {
+        limit: resolvedLimit,
+        ...buildCursorResponse(pageRows, Boolean(data.has_more)),
+        daily_stats: pageRows,
+      };
+    }
+
+    const mappedRows = (data.daily_stats || []).map(mapRow);
+    const earliestDate = mappedRows[0]?.date || null;
+
+    let peakRow = null;
+    let lowRow = null;
+    for (const r of mappedRows) {
+      if (!peakRow || r.revenue > peakRow.revenue) peakRow = r;
+      if (!lowRow || r.revenue < lowRow.revenue) lowRow = r;
+    }
+    const lowTieCount = lowRow
+      ? mappedRows.filter((r) => r.revenue === lowRow.revenue).length
+      : 0;
+
+    const dir = normalizedSort === "ASC" ? 1 : -1;
+    const sortedRows = [...mappedRows].sort((a, b) => {
+      let cmp = 0;
+      if (normalizedSortBy === "orders") {
+        cmp = a.order_count - b.order_count;
+      } else if (normalizedSortBy === "revenue") {
+        cmp = a.revenue - b.revenue;
+      } else {
+        cmp = String(a.date).localeCompare(String(b.date));
+      }
+      if (cmp !== 0) return cmp * dir;
+      return String(b.date).localeCompare(String(a.date));
+    });
+
+    if (paginate && resolvedCursorDate) {
+      const filteredRows = sortedRows.filter((r) => {
+        if (normalizedSortBy === "date") {
+          return normalizedSort === "ASC"
+            ? r.date > resolvedCursorDate
+            : r.date < resolvedCursorDate;
+        }
+        const metric = normalizedSortBy === "orders" ? r.order_count : r.revenue;
+        const afterMetric =
+          normalizedSort === "ASC"
+            ? metric > resolvedCursorValue
+            : metric < resolvedCursorValue;
+        return (
+          afterMetric ||
+          (metric === resolvedCursorValue && r.date < resolvedCursorDate)
+        );
+      });
+      const pageRows = filteredRows.slice(0, resolvedLimit);
+      const hasMore = filteredRows.length > pageRows.length;
+      return {
+        limit: resolvedLimit,
+        ...buildCursorResponse(pageRows, hasMore),
+        daily_stats: pageRows,
+      };
+    }
+
+    const totalDays = sortedRows.length;
+    const finalLimit = paginate ? resolvedLimit : totalDays;
+    const rawOffset = Number(offset);
+    const resolvedOffset =
+      paginate && Number.isFinite(rawOffset) && rawOffset >= 0
+        ? Math.floor(rawOffset)
+        : 0;
+    const pageRows = paginate
+      ? sortedRows.slice(resolvedOffset, resolvedOffset + finalLimit)
+      : sortedRows;
+    const hasMore = paginate && resolvedOffset + pageRows.length < totalDays;
+    const nextOffset = hasMore ? resolvedOffset + pageRows.length : null;
+    const cursorMeta = buildCursorResponse(pageRows, hasMore);
+
     return {
+      start_date: startDay || earliestDate,
+      end_date: endDay || todayDate,
+      earliest_date: earliestDate,
+      today_date: todayDate,
       total_revenue: Number(data.summary.total_revenue),
       gross_revenue: Number(data.summary.gross_revenue),
       total_merchant_fee: Number(data.summary.total_merchant_fee),
@@ -603,29 +795,31 @@ const merchantTransactionService = {
       refunded_count: Number(data.summary.refunded_count || 0),
       refunded_amount: Number(data.summary.refunded_amount || 0),
       refunded_merchant_fee: Number(data.summary.refunded_merchant_fee || 0),
-      daily_stats: data.daily_stats.map((row) => ({
-        date: row.date_str,
-        revenue: Number(row.revenue),
-        gross_revenue: Number(row.gross_revenue),
-        merchant_fee: Number(row.merchant_fee),
-        order_count: Number(row.order_count),
-        refunded_count: Number(row.refunded_count || 0),
-        refunded_amount: Number(row.refunded_amount || 0),
-        refunded_merchant_fee: Number(row.refunded_merchant_fee || 0),
-      })),
+      peak_day: peakRow,
+      low_day: lowRow,
+      low_tie_count: lowTieCount,
+      limit: finalLimit,
+      offset: resolvedOffset,
+      total_days: totalDays,
+      next_offset: nextOffset,
+      ...cursorMeta,
+      daily_stats: pageRows,
     };
   },
 
-  async getRevenueChart(userId, { period = "day", month = "" } = {}) {
+  async getRevenueChart(
+    userId,
+    { period = "day", month = "", year = "", startYear = "", endYear = "" } = {},
+  ) {
     if (!userId) {
       throw httpError(400, "Thiếu thông tin người dùng");
     }
 
     const safePeriod = String(period || "day").trim().toLowerCase();
-    if (!["day", "week", "month"].includes(safePeriod)) {
+    if (!["day", "week", "month", "year"].includes(safePeriod)) {
       throw httpError(
         400,
-        "Kỳ hiển thị biểu đồ không hợp lệ (chỉ hỗ trợ ngày, tuần hoặc tháng)",
+        "Kỳ hiển thị biểu đồ không hợp lệ (chỉ hỗ trợ ngày, tuần, tháng hoặc năm)",
       );
     }
 
@@ -634,18 +828,45 @@ const merchantTransactionService = {
       throw httpError(400, "Định dạng tháng không hợp lệ");
     }
 
-    const range = resolveRevenueChartWindow(safePeriod, safeMonth);
+    const range = resolveRevenueChartWindow(safePeriod, {
+      month: safeMonth,
+      year,
+      startYear,
+      endYear,
+    });
     const dailyRows =
       await merchantTransactionRepository.getDailyRevenueStats(userId, {
         startDate: range.startDate,
         endDate: range.endDate,
       });
 
+    let effectiveRange = range;
+    let resolvedStartYear = range.startYear ?? null;
+    let resolvedEndYear = range.endYear ?? null;
+    let earliestYear = null;
+
+    if (safePeriod === "year") {
+      const years = (dailyRows || [])
+        .map((r) => Number(String(r.date_str || "").slice(0, 4)))
+        .filter((yr) => Number.isInteger(yr) && yr >= MERCHANT_MIN_YEAR);
+      earliestYear = years.length ? Math.min(...years) : range.currentYear;
+      if (resolvedStartYear === null) {
+        resolvedStartYear = earliestYear;
+      }
+      if (resolvedStartYear > resolvedEndYear) {
+        resolvedStartYear = resolvedEndYear;
+      }
+      effectiveRange = {
+        ...range,
+        startDate: `${resolvedStartYear}-01-01`,
+      };
+    }
+
     const buckets = buildRevenueChartBuckets(
       dailyRows,
       safePeriod,
-      range,
-      safeMonth,
+      effectiveRange,
+      range.month || safeMonth,
     );
 
     let totalRevenue = 0;
@@ -672,9 +893,13 @@ const merchantTransactionService = {
 
     return {
       period: safePeriod,
-      month: safeMonth || null,
-      start_date: range.startDate,
-      end_date: range.endDate,
+      month: range.month || null,
+      year: range.year || null,
+      start_year: resolvedStartYear,
+      end_year: resolvedEndYear,
+      earliest_year: earliestYear,
+      start_date: effectiveRange.startDate,
+      end_date: effectiveRange.endDate,
       summary: {
         total_revenue: totalRevenue,
         gross_revenue: grossRevenue,
@@ -714,26 +939,17 @@ const merchantTransactionService = {
   },
 
   async exportMerchantStats(userId, { startDate, endDate, sortBy, sort }) {
-    const stats = await this.getMerchantStats(userId, { startDate, endDate });
-    const normalizedSortBy = ["date", "orders", "revenue"].includes(
-      String(sortBy || "").toLowerCase(),
-    )
-      ? String(sortBy).toLowerCase()
-      : "date";
-    const dir = String(sort || "DESC").toUpperCase() === "ASC" ? 1 : -1;
-
-    const sortedDaily = [...stats.daily_stats].sort((a, b) => {
-      let cmp = 0;
-      if (normalizedSortBy === "orders") {
-        cmp = a.order_count - b.order_count;
-      } else if (normalizedSortBy === "revenue") {
-        cmp = a.revenue - b.revenue;
-      } else {
-        cmp = String(a.date).localeCompare(String(b.date));
-      }
-      if (cmp !== 0) return cmp * dir;
-      return String(b.date).localeCompare(String(a.date));
+    const stats = await this.getMerchantStats(userId, {
+      startDate,
+      endDate,
+      sortBy,
+      sort,
+      paginate: false,
     });
+    const sortedDaily = stats.daily_stats;
+
+    const resolvedStart = startDate || stats.earliest_date || null;
+    const resolvedEnd = endDate || (stats.earliest_date ? stats.today_date : null);
 
     const buffer = await buildRevenueStatsXlsx({
       summary: {
@@ -747,8 +963,8 @@ const merchantTransactionService = {
         refunded_merchant_fee: stats.refunded_merchant_fee,
       },
       dailyStats: sortedDaily,
-      startDate: startDate || null,
-      endDate: endDate || null,
+      startDate: resolvedStart,
+      endDate: resolvedEnd,
     });
 
     const fileSuffix =

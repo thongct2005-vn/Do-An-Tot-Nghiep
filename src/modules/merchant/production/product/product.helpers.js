@@ -1,5 +1,5 @@
 // product.helpers.js: Mã hóa con trỏ, chuẩn hóa tham số lọc và map dòng thống kê sản phẩm bán chạy của Merchant.
-const { resolveOneYearRange } = require("../../../../utils/common/dateRange");
+const { resolveUnboundedDateRange } = require("../../../../utils/common/dateRange");
 
 function encodeCursor(totalQuantitySold, productId) {
   return `${Number(totalQuantitySold)}:${String(productId)}`;
@@ -31,14 +31,12 @@ function normalizeProductStatsFilters({
   sortByQuantity,
   keyword,
 }) {
-  const { startDate: startDay, endDate: endDay } = resolveOneYearRange(
+  const { startDate: startDay, endDate: endDay } = resolveUnboundedDateRange(
     startDate,
     endDate,
     {
-      defaultToOneYear: true,
-      defaultEndToToday: true,
-      tooOldMessage:
-        "Chỉ có thể xem thống kê sản phẩm trong vòng 1 năm gần nhất",
+      defaultToAllTime: true,
+      defaultEndToToday: false,
     },
   );
   const normalizedSortBy =

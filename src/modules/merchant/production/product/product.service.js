@@ -2,6 +2,7 @@
 const productRepository = require("./product.repository");
 const { httpError } = require("../../../../utils/common/http");
 const { getPositiveIntConfig } = require("../../../../utils/limits/limitsDb");
+const { getVnNowDate } = require("../../../../utils/common/dateRange");
 const { buildProductStatsXlsx } = require("../../../../utils/files/exportExcel");
 const {
   encodeCursor,
@@ -42,20 +43,29 @@ const productService = {
       cursorProductId = decoded.productId;
     }
 
-    const data = await productRepository.getTopSellingProducts(userId, {
-      startDate: startDay,
-      endDate: endDay,
-      sortBy: normalizedSortBy,
-      sortDir: safeSort,
-      keyword: safeKeyword,
-      limit: limitNum,
-      cursorValue,
-      cursorProductId,
-    });
+    const todayDate = getVnNowDate().toISOString().slice(0, 10);
+    const [data, earliestDate] = await Promise.all([
+      productRepository.getTopSellingProducts(userId, {
+        startDate: startDay,
+        endDate: endDay,
+        sortBy: normalizedSortBy,
+        sortDir: safeSort,
+        keyword: safeKeyword,
+        limit: limitNum,
+        cursorValue,
+        cursorProductId,
+      }),
+      !cursor ? productRepository.getEarliestPaidDate(userId) : Promise.resolve(null),
+    ]);
 
     const rows = data.items || [];
     const hasMore = rows.length > limitNum;
     const pageRows = hasMore ? rows.slice(0, limitNum) : rows;
+    const totalProducts = !cursor
+      ? data.total_products !== undefined && data.total_products !== null
+        ? Number(data.total_products)
+        : rows.length
+      : null;
 
     let nextCursor = null;
     if (hasMore && pageRows.length > 0) {
@@ -71,6 +81,15 @@ const productService = {
       products: pageRows.map(mapProductStatRow),
       next_cursor: nextCursor,
       limit: limitNum,
+      ...(!cursor
+        ? {
+          total_products: totalProducts,
+          earliest_date: earliestDate,
+          today_date: todayDate,
+          start_date: startDay || earliestDate,
+          end_date: endDay || todayDate,
+        }
+        : {}),
     };
   },
 
@@ -119,9 +138,18 @@ const productService = {
       keyword: safeKeyword,
     });
 
+    const fileSuffix =
+      startDay && endDay
+        ? `${startDay}_den_${endDay}`
+        : startDay
+          ? `tu_${startDay}`
+          : endDay
+            ? `den_${endDay}`
+            : "tat-ca";
+
     return {
       buffer,
-      fileName: `thong-ke-san-pham_${startDay}_den_${endDay}.xlsx`,
+      fileName: `thong-ke-san-pham_${fileSuffix}.xlsx`,
     };
   },
 };

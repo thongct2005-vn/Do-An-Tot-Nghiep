@@ -89,10 +89,6 @@ else {
 app.use("/pay", payPageRouter);
 
 app.use(
-  "/images/avatar",
-  express.static(path.join(__dirname, "images", "avatar")),
-);
-app.use(
   "/images/bank-logo",
   express.static(path.join(__dirname, "images", "bank-logo")),
 );

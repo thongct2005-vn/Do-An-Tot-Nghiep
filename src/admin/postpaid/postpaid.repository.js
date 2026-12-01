@@ -274,7 +274,9 @@ const adminPostpaidRepository = {
         [...params, limit, offset]
       ),
       db.query(
-        `SELECT COUNT(*)::int AS total
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE pe.action = 'PURCHASE')::int AS usage_count
            FROM postpaid_entries pe
            JOIN users u ON u.id = pe.user_id
           ${whereSql}`,
@@ -283,6 +285,7 @@ const adminPostpaidRepository = {
     ]);
 
     const totalItems = Number(countRes.rows[0]?.total || 0);
+    const usageCount = Number(countRes.rows[0]?.usage_count || 0);
     const items = rowsRes.rows.map((e) => ({
       ...e,
       amount: Number(e.amount || 0),
@@ -299,6 +302,9 @@ const adminPostpaidRepository = {
         offset,
         total_items: totalItems,
         has_more: offset + items.length < totalItems,
+      },
+      summary: {
+        usage_count: usageCount,
       },
     };
   },

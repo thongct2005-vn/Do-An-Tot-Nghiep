@@ -4,6 +4,7 @@ const { computeHybridWindow } = require("../dashboard/dashboardRollup");
 const REPORT_ROLLUP_LOCK_KEY = 2026111602;
 
 let inFlightReconcile = null;
+let inFlightEnsure = null;
 
 function isMissingRelationError(err) {
   return Boolean(err && err.code === "42P01");
@@ -249,12 +250,24 @@ async function reconcileReportDirtyHours(db = pool) {
 }
 
 async function ensureReportRollupConsistent(db = pool) {
-  const state = await getReportRollupState(db);
-  if (!state.hasDirty) {
-    return state.rollupUntil;
+  if (db === pool && inFlightEnsure) {
+    return inFlightEnsure;
   }
-  const result = await reconcileReportDirtyHours(db);
-  return result.rollupUntil;
+  const run = async () => {
+    const state = await getReportRollupState(db);
+    if (!state.hasDirty) {
+      return state.rollupUntil;
+    }
+    const result = await reconcileReportDirtyHours(db);
+    return result.rollupUntil;
+  };
+  if (db !== pool) {
+    return run();
+  }
+  inFlightEnsure = run().finally(() => {
+    inFlightEnsure = null;
+  });
+  return inFlightEnsure;
 }
 
 /**

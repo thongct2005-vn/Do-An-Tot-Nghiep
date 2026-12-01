@@ -183,82 +183,101 @@ async function backfillLoginStatsDailyUsers({ now = new Date() } = {}) {
 /**
  * Chốt thêm các ngày đã khép mới phát sinh sau mốc rollup_until_date_vn.
  * Tự động bỏ qua an toàn nếu MongoDB chưa kết nối hoặc chưa khởi tạo state backfill.
+ * Gộp các yêu cầu đồng thời cùng (dbName, todayVn) để tránh lặp findOne thừa.
  */
+const inFlightAdvanceByKey = new Map();
+
 async function advanceLoginRollupCutoff({ now = new Date() } = {}) {
   if (mongoose.connection.readyState !== 1) {
     return { skippedDisconnected: true };
   }
 
-  const state = await LoginStatsRollupState.collection.findOne({ _id: "default" });
-  if (!state || !state.rollup_until_date_vn || !state.rollup_until_instant) {
-    return { skippedNotInitialized: true, rollupUntilInstant: null };
-  }
-
   const { todayVn, todayStartInstant } = getVnTodayBounds(now);
-  if (state.rollup_until_date_vn >= todayVn) {
-    return {
-      advanced: false,
-      rollupUntilDateVn: state.rollup_until_date_vn,
-      rollupUntilInstant: new Date(state.rollup_until_instant),
-    };
+  const dbName = mongoose.connection.name || "default";
+  const key = `${dbName}:${todayVn}`;
+  if (inFlightAdvanceByKey.has(key)) {
+    return inFlightAdvanceByKey.get(key);
   }
 
-  const leaseRes = await LoginStatsRollupState.collection.findOneAndUpdate(
-    {
-      _id: "default",
-      $or: [{ lock_until: null }, { lock_until: { $lt: now } }],
-    },
-    {
-      $set: {
-        lock_until: new Date(now.getTime() + 60000),
-        updated_at: now,
+  const run = async () => {
+    const state = await LoginStatsRollupState.collection.findOne({ _id: "default" });
+    if (!state || !state.rollup_until_date_vn || !state.rollup_until_instant) {
+      return { skippedNotInitialized: true, rollupUntilInstant: null };
+    }
+
+    if (state.rollup_until_date_vn >= todayVn) {
+      return {
+        advanced: false,
+        rollupUntilDateVn: state.rollup_until_date_vn,
+        rollupUntilInstant: new Date(state.rollup_until_instant),
+      };
+    }
+
+    const leaseRes = await LoginStatsRollupState.collection.findOneAndUpdate(
+      {
+        _id: "default",
+        $or: [{ lock_until: null }, { lock_until: { $lt: now } }],
       },
-    },
-    { returnDocument: "after" },
-  );
-  const leased = leaseRes?.value ?? leaseRes;
-  if (!leased) {
-    const fresh = await LoginStatsRollupState.collection.findOne({ _id: "default" });
-    return {
-      advanced: false,
-      lockedByPeer: true,
-      rollupUntilDateVn: fresh?.rollup_until_date_vn || state.rollup_until_date_vn,
-      rollupUntilInstant: fresh?.rollup_until_instant
-        ? new Date(fresh.rollup_until_instant)
-        : new Date(state.rollup_until_instant),
-    };
-  }
-
-  try {
-    const mergeStart = new Date(`${state.rollup_until_date_vn}T00:00:00.000+07:00`);
-    await mergeLoginEventsWindowToDailyRollup({
-      startInstant: mergeStart,
-      endInstant: todayStartInstant,
-    });
-
-    await LoginStatsRollupState.collection.updateOne(
-      { _id: "default" },
       {
         $set: {
-          rollup_until_date_vn: todayVn,
-          rollup_until_instant: todayStartInstant,
-          lock_until: null,
-          updated_at: new Date(),
+          lock_until: new Date(now.getTime() + 60000),
+          updated_at: now,
         },
       },
+      { returnDocument: "after" },
     );
+    const leased = leaseRes?.value ?? leaseRes;
+    if (!leased) {
+      const fresh = await LoginStatsRollupState.collection.findOne({ _id: "default" });
+      return {
+        advanced: false,
+        lockedByPeer: true,
+        rollupUntilDateVn: fresh?.rollup_until_date_vn || state.rollup_until_date_vn,
+        rollupUntilInstant: fresh?.rollup_until_instant
+          ? new Date(fresh.rollup_until_instant)
+          : new Date(state.rollup_until_instant),
+      };
+    }
 
-    return {
-      advanced: true,
-      rollupUntilDateVn: todayVn,
-      rollupUntilInstant: todayStartInstant,
-    };
-  } catch (err) {
-    await LoginStatsRollupState.collection
-      .updateOne({ _id: "default" }, { $set: { lock_until: null } })
-      .catch(() => {});
-    throw err;
-  }
+    try {
+      const mergeStart = new Date(`${state.rollup_until_date_vn}T00:00:00.000+07:00`);
+      await mergeLoginEventsWindowToDailyRollup({
+        startInstant: mergeStart,
+        endInstant: todayStartInstant,
+      });
+
+      await LoginStatsRollupState.collection.updateOne(
+        { _id: "default" },
+        {
+          $set: {
+            rollup_until_date_vn: todayVn,
+            rollup_until_instant: todayStartInstant,
+            lock_until: null,
+            updated_at: new Date(),
+          },
+        },
+      );
+
+      return {
+        advanced: true,
+        rollupUntilDateVn: todayVn,
+        rollupUntilInstant: todayStartInstant,
+      };
+    } catch (err) {
+      await LoginStatsRollupState.collection
+        .updateOne({ _id: "default" }, { $set: { lock_until: null } })
+        .catch(() => {});
+      throw err;
+    }
+  };
+
+  const promise = run().finally(() => {
+    if (inFlightAdvanceByKey.get(key) === promise) {
+      inFlightAdvanceByKey.delete(key);
+    }
+  });
+  inFlightAdvanceByKey.set(key, promise);
+  return promise;
 }
 
 module.exports = {

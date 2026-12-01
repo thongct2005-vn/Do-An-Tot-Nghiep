@@ -13,12 +13,12 @@ const { computeAdaptivePercentGroup } = require("../../utils/common/percent");
 const adminDashboardService = {
   /**
    * GET /api/v2/admin/dashboard/overview
-   * Trả về 5 chỉ số KPI dòng tiền, doanh thu thực thu Ví trả sau và phân bổ trạng thái giao dịch theo 4 loại trong kỳ.
+   * Trả về 5 chỉ số KPI dòng tiền, doanh thu thực thu Ví trả sau, doanh thu phí Merchant và phân bổ trạng thái giao dịch trong kỳ.
    */
   async getOverview({ start_date, end_date, now } = {}) {
     const range = resolveAdminDateRange(start_date, end_date, { now });
 
-    const [kpiRow, statusRows, postpaidRow] = await Promise.all([
+    const [kpiRow, statusRows, postpaidRow, merchantFeeRow] = await Promise.all([
       adminDashboardRepository.getKpiSummary(
         range.startInstant,
         range.nextDayInstant,
@@ -28,6 +28,10 @@ const adminDashboardService = {
         range.nextDayInstant,
       ),
       adminDashboardRepository.getPostpaidRevenueSummary(
+        range.startInstant,
+        range.nextDayInstant,
+      ),
+      adminDashboardRepository.getMerchantFeeRevenueSummary(
         range.startInstant,
         range.nextDayInstant,
       ),
@@ -45,6 +49,18 @@ const adminDashboardService = {
       postpaidRow?.total_revenue ?? serviceFeeRevenue + lateFeeRevenue,
     );
     const postpaidFeeTxCount = Number(postpaidRow?.fee_tx_count || 0);
+
+    const merchantPaymentFeeRevenue = Number(
+      merchantFeeRow?.payment_fee_revenue || 0,
+    );
+    const merchantTransferFeeRevenue = Number(
+      merchantFeeRow?.transfer_fee_revenue || 0,
+    );
+    const totalMerchantFeeRevenue = Number(
+      merchantFeeRow?.total_revenue ??
+        merchantPaymentFeeRevenue + merchantTransferFeeRevenue,
+    );
+    const merchantFeeTxCount = Number(merchantFeeRow?.fee_tx_count || 0);
 
     const statusByType = new Map();
     for (const row of statusRows || []) {
@@ -91,6 +107,12 @@ const adminDashboardService = {
         service_fee_revenue: serviceFeeRevenue,
         late_fee_revenue: lateFeeRevenue,
         fee_tx_count: postpaidFeeTxCount,
+      },
+      merchant_fee_revenue: {
+        total_revenue: totalMerchantFeeRevenue,
+        payment_fee_revenue: merchantPaymentFeeRevenue,
+        transfer_fee_revenue: merchantTransferFeeRevenue,
+        fee_tx_count: merchantFeeTxCount,
       },
       status_distribution: statusDistribution,
     };

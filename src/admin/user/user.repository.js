@@ -40,7 +40,13 @@ const adminUserRepository = {
    * - Phần mới (>= splitInstant) hoặc groupBy='hour' đọc từ user_login_events
    * Toàn bộ phép đếm unique_users chạy trong MongoDB ($group + $facet), không trả mảng $addToSet về Node.
    */
-  async getLoginStatsRows({ startInstant, nextDayInstant, groupBy, now }) {
+  async getLoginStatsRows({
+    startInstant,
+    nextDayInstant,
+    groupBy,
+    now,
+    summaryOnly = false,
+  }) {
     if (mongoose.connection.readyState !== 1) {
       throw httpError(503, "Dữ liệu đăng nhập tạm thời không khả dụng");
     }
@@ -89,43 +95,98 @@ const adminUserRepository = {
       };
     };
 
-    const buildFacetStage = () => ({
-      $facet: {
-        buckets: [
-          {
-            $group: {
-              _id: { bucket_key: "$bucket_key", user_id: "$user_id" },
-              cnt: { $sum: "$cnt" },
-            },
-          },
-          {
-            $group: {
-              _id: "$_id.bucket_key",
-              total_logins: { $sum: "$cnt" },
-              unique_users: { $sum: 1 },
-            },
-          },
-          { $sort: { _id: 1 } },
-        ],
-        summary: [
-          {
-            $group: {
-              _id: "$user_id",
-              cnt: { $sum: "$cnt" },
-            },
-          },
-          {
-            $group: {
-              _id: null,
-              total_logins: { $sum: "$cnt" },
-              unique_users: { $sum: 1 },
-            },
-          },
-        ],
+    const buildSummaryOnlyStages = () => [
+      {
+        $group: {
+          _id: "$user_id",
+          cnt: { $sum: "$cnt" },
+        },
       },
-    });
+      {
+        $group: {
+          _id: null,
+          total_logins: { $sum: "$cnt" },
+          unique_users: { $sum: 1 },
+        },
+      },
+    ];
 
-    const buildTailStages = (fromInstant, toInstant, mode) => [
+    const buildFacetStages = ({ alreadyUniquePerBucketUser = false } = {}) => {
+      if (alreadyUniquePerBucketUser) {
+        return [
+          {
+            $facet: {
+              buckets: [
+                {
+                  $group: {
+                    _id: "$bucket_key",
+                    total_logins: { $sum: "$cnt" },
+                    unique_users: { $sum: 1 },
+                  },
+                },
+                { $sort: { _id: 1 } },
+              ],
+              summary: [
+                {
+                  $group: {
+                    _id: "$user_id",
+                    cnt: { $sum: "$cnt" },
+                  },
+                },
+                {
+                  $group: {
+                    _id: null,
+                    total_logins: { $sum: "$cnt" },
+                    unique_users: { $sum: 1 },
+                  },
+                },
+              ],
+            },
+          },
+        ];
+      }
+
+      // Gộp trước theo (bucket_key, user_id) 1 lần để thu nhỏ mạnh đầu vào trước khi rẽ $facet
+      return [
+        {
+          $group: {
+            _id: { bucket_key: "$bucket_key", user_id: "$user_id" },
+            cnt: { $sum: "$cnt" },
+          },
+        },
+        {
+          $facet: {
+            buckets: [
+              {
+                $group: {
+                  _id: "$_id.bucket_key",
+                  total_logins: { $sum: "$cnt" },
+                  unique_users: { $sum: 1 },
+                },
+              },
+              { $sort: { _id: 1 } },
+            ],
+            summary: [
+              {
+                $group: {
+                  _id: "$_id.user_id",
+                  cnt: { $sum: "$cnt" },
+                },
+              },
+              {
+                $group: {
+                  _id: null,
+                  total_logins: { $sum: "$cnt" },
+                  unique_users: { $sum: 1 },
+                },
+              },
+            ],
+          },
+        },
+      ];
+    };
+
+    const buildTailStages = (fromInstant, toInstant, mode, isSummaryOnly) => [
       {
         $match: {
           status: "SUCCESS",
@@ -135,46 +196,73 @@ const adminUserRepository = {
           },
         },
       },
-      {
-        $group: {
-          _id: {
-            bucket_key: buildTailBucketExpr(mode),
-            user_id: "$user_id",
+      isSummaryOnly
+        ? {
+            $group: {
+              _id: "$user_id",
+              cnt: { $sum: 1 },
+            },
+          }
+        : {
+            $group: {
+              _id: {
+                bucket_key: buildTailBucketExpr(mode),
+                user_id: "$user_id",
+              },
+              cnt: { $sum: 1 },
+            },
           },
-          cnt: { $sum: 1 },
-        },
-      },
-      {
-        $project: {
-          _id: 0,
-          bucket_key: "$_id.bucket_key",
-          user_id: "$_id.user_id",
-          cnt: 1,
-        },
-      },
+      isSummaryOnly
+        ? {
+            $project: {
+              _id: 0,
+              user_id: "$_id",
+              cnt: 1,
+            },
+          }
+        : {
+            $project: {
+              _id: 0,
+              bucket_key: "$_id.bucket_key",
+              user_id: "$_id.user_id",
+              cnt: 1,
+            },
+          },
     ];
 
     try {
       let facetResult;
 
       if (groupBy === "hour") {
-        const rows = await UserLoginEvent.collection
-          .aggregate(
-            [
-              ...buildTailStages(startInstant, nextDayInstant, "hour"),
-              buildFacetStage(),
-            ],
-            { allowDiskUse: true },
-          )
-          .toArray();
-        facetResult = rows[0] || {};
+        const tailPipeline = buildTailStages(
+          startInstant,
+          nextDayInstant,
+          "hour",
+          summaryOnly,
+        );
+        if (summaryOnly) {
+          const rows = await UserLoginEvent.collection
+            .aggregate([...tailPipeline, ...buildSummaryOnlyStages()], {
+              allowDiskUse: true,
+            })
+            .toArray();
+          facetResult = { buckets: [], summary: rows };
+        } else {
+          const rows = await UserLoginEvent.collection
+            .aggregate(
+              [
+                ...tailPipeline,
+                ...buildFacetStages({ alreadyUniquePerBucketUser: true }),
+              ],
+              { allowDiskUse: true },
+            )
+            .toArray();
+          facetResult = rows[0] || {};
+        }
       } else {
-        await advanceLoginRollupCutoff({ now });
-        const state = await LoginStatsRollupState.collection.findOne({
-          _id: "default",
-        });
-        const rollupUntilInstant = state?.rollup_until_instant
-          ? new Date(state.rollup_until_instant)
+        const advanceRes = await advanceLoginRollupCutoff({ now });
+        const rollupUntilInstant = advanceRes?.rollupUntilInstant
+          ? new Date(advanceRes.rollupUntilInstant)
           : null;
 
         const { useRollup, useTail, splitInstant } = computeHybridWindow(
@@ -206,12 +294,18 @@ const adminUserRepository = {
               },
             },
             {
-              $project: {
-                _id: 0,
-                bucket_key: rollupBucketField,
-                user_id: "$user_id",
-                cnt: "$login_count",
-              },
+              $project: summaryOnly
+                ? {
+                    _id: 0,
+                    user_id: "$user_id",
+                    cnt: "$login_count",
+                  }
+                : {
+                    _id: 0,
+                    bucket_key: rollupBucketField,
+                    user_id: "$user_id",
+                    cnt: "$login_count",
+                  },
             },
           ];
 
@@ -219,27 +313,59 @@ const adminUserRepository = {
             pipeline.push({
               $unionWith: {
                 coll: UserLoginEvent.collection.collectionName,
-                pipeline: buildTailStages(splitInstant, nextDayInstant, groupBy),
+                pipeline: buildTailStages(
+                  splitInstant,
+                  nextDayInstant,
+                  groupBy,
+                  summaryOnly,
+                ),
               },
             });
           }
 
-          pipeline.push(buildFacetStage());
-          const rows = await LoginStatsDailyUser.collection
-            .aggregate(pipeline, { allowDiskUse: true })
-            .toArray();
-          facetResult = rows[0] || {};
+          if (summaryOnly) {
+            pipeline.push(...buildSummaryOnlyStages());
+            const rows = await LoginStatsDailyUser.collection
+              .aggregate(pipeline, { allowDiskUse: true })
+              .toArray();
+            facetResult = { buckets: [], summary: rows };
+          } else {
+            pipeline.push(
+              ...buildFacetStages({
+                alreadyUniquePerBucketUser: !useTail && groupBy === "day",
+              }),
+            );
+            const rows = await LoginStatsDailyUser.collection
+              .aggregate(pipeline, { allowDiskUse: true })
+              .toArray();
+            facetResult = rows[0] || {};
+          }
         } else if (useTail) {
-          const rows = await UserLoginEvent.collection
-            .aggregate(
-              [
-                ...buildTailStages(splitInstant, nextDayInstant, groupBy),
-                buildFacetStage(),
-              ],
-              { allowDiskUse: true },
-            )
-            .toArray();
-          facetResult = rows[0] || {};
+          const tailPipeline = buildTailStages(
+            splitInstant,
+            nextDayInstant,
+            groupBy,
+            summaryOnly,
+          );
+          if (summaryOnly) {
+            const rows = await UserLoginEvent.collection
+              .aggregate([...tailPipeline, ...buildSummaryOnlyStages()], {
+                allowDiskUse: true,
+              })
+              .toArray();
+            facetResult = { buckets: [], summary: rows };
+          } else {
+            const rows = await UserLoginEvent.collection
+              .aggregate(
+                [
+                  ...tailPipeline,
+                  ...buildFacetStages({ alreadyUniquePerBucketUser: true }),
+                ],
+                { allowDiskUse: true },
+              )
+              .toArray();
+            facetResult = rows[0] || {};
+          }
         } else {
           facetResult = {};
         }

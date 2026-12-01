@@ -6,6 +6,7 @@ const {
   resolveConsistencyCutoff,
   queryHybridWithFallback,
 } = require("./dashboard.helpers");
+const { ensureReportRollupConsistent } = require("../reports/reportRollup");
 
 const adminDashboardRepository = {
   /**
@@ -280,6 +281,101 @@ const adminDashboardRepository = {
           late_fee_revenue: 0,
           fee_tx_count: 0,
         };
+      }
+      throw err;
+    }
+  },
+
+  /**
+   * Tổng hợp doanh thu phí Merchant (QR_FEE cho PAYMENT và TRANSFER thành công, loại trừ REVERSAL)
+   * trong khoảng nửa mở [startInstant, nextDayInstant), tận dụng report_merchant_fee_hourly + fallback 42P01.
+   */
+  async getMerchantFeeRevenueSummary(startInstant, nextDayInstant, options = {}) {
+    const empty = {
+      total_revenue: 0,
+      payment_fee_revenue: 0,
+      transfer_fee_revenue: 0,
+      fee_tx_count: 0,
+    };
+
+    let rollupUntil = null;
+    if (options && options.reportRollupUntil !== undefined) {
+      rollupUntil = options.reportRollupUntil;
+    } else if (!options || options.ensureConsistent !== false) {
+      try {
+        rollupUntil = await ensureReportRollupConsistent(pool);
+      } catch (err) {
+        if (err && err.code === "42P01") {
+          rollupUntil = null;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const buildMerchantFeeQuery = (cutoff) =>
+      buildHybridBranches({
+        startInstant,
+        nextDayInstant,
+        rollupUntil: cutoff,
+        rollupBranchSql: (sIdx, eIdx) => `
+        SELECT
+          COALESCE(SUM(fee_amount), 0)::numeric AS total_revenue,
+          COALESCE(SUM(fee_amount) FILTER (WHERE transaction_type = 'PAYMENT'), 0)::numeric AS payment_fee_revenue,
+          COALESCE(SUM(fee_amount) FILTER (WHERE transaction_type = 'TRANSFER'), 0)::numeric AS transfer_fee_revenue,
+          COALESCE(SUM(fee_tx_count), 0)::bigint AS fee_tx_count
+        FROM public.report_merchant_fee_hourly
+        WHERE bucket_hour >= ${sIdx} AND bucket_hour < ${eIdx}
+          AND transaction_type IN ('PAYMENT', 'TRANSFER')
+      `,
+        tailBranchSql: (sIdx, eIdx) => `
+        SELECT
+          COALESCE(SUM(l.amount), 0)::numeric AS total_revenue,
+          COALESCE(SUM(l.amount) FILTER (WHERE t.transaction_type::text = 'PAYMENT'), 0)::numeric AS payment_fee_revenue,
+          COALESCE(SUM(l.amount) FILTER (WHERE t.transaction_type::text = 'TRANSFER'), 0)::numeric AS transfer_fee_revenue,
+          COUNT(*)::bigint AS fee_tx_count
+        FROM public.fee_ledger_entries l
+        JOIN public.transactions t ON t.id = l.transaction_id
+        JOIN public.users u ON u.id = t.destination_user_id AND u.role = 'MERCHANT'
+        WHERE l.fee_type = 'QR_FEE'
+          AND UPPER(t.status::text) IN ('SUCCESS', 'COMPLETED')
+          AND t.transaction_type::text IN ('PAYMENT', 'TRANSFER')
+          AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
+          AND l.created_at >= ${sIdx}
+          AND l.created_at < ${eIdx}
+      `,
+      });
+
+    const wrapCombinedSql = (branches) => `
+      SELECT
+        COALESCE(SUM(total_revenue), 0)::bigint AS total_revenue,
+        COALESCE(SUM(payment_fee_revenue), 0)::bigint AS payment_fee_revenue,
+        COALESCE(SUM(transfer_fee_revenue), 0)::bigint AS transfer_fee_revenue,
+        COALESCE(SUM(fee_tx_count), 0)::int AS fee_tx_count
+      FROM (
+        ${branches.join("\n        UNION ALL\n")}
+      ) combined
+    `;
+
+    try {
+      const rows = await queryHybridWithFallback(
+        startInstant,
+        nextDayInstant,
+        rollupUntil,
+        buildMerchantFeeQuery,
+        wrapCombinedSql,
+      );
+      const row = rows?.[0];
+      if (!row) return empty;
+      return {
+        total_revenue: Number(row.total_revenue || 0),
+        payment_fee_revenue: Number(row.payment_fee_revenue || 0),
+        transfer_fee_revenue: Number(row.transfer_fee_revenue || 0),
+        fee_tx_count: Number(row.fee_tx_count || 0),
+      };
+    } catch (err) {
+      if (err && err.code === "42P01") {
+        return empty;
       }
       throw err;
     }

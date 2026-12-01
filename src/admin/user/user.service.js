@@ -57,14 +57,15 @@ const adminUserService = {
    * GET /api/v2/admin/user/login-stats
    * Thống kê lượt đăng nhập App thành công và người dùng duy nhất từ MongoDB theo Asia/Ho_Chi_Minh.
    */
-  async getLoginStats({ start_date, end_date, now } = {}) {
+  async getLoginStats({ start_date, end_date, now, summaryOnly = false } = {}) {
     const range = resolveAdminDateRange(start_date, end_date, { now });
-    const baseBuckets = generateTimeBuckets(range);
+    const baseBuckets = summaryOnly ? [] : generateTimeBuckets(range);
     const result = await adminUserRepository.getLoginStatsRows({
       startInstant: range.startInstant,
       nextDayInstant: range.nextDayInstant,
       groupBy: range.groupBy,
       now,
+      summaryOnly,
     });
 
     // Nhánh tối ưu: MongoDB đã tính sẵn buckets & summary unique_users trong DB (không trả mảng $addToSet)

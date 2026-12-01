@@ -1,59 +1,89 @@
-// reports.controller.js: Controller xử lý các endpoint báo cáo phí Merchant, tăng trưởng, đăng nhập và xuất Excel tài chính.
+// reports.controller.js: Controller cho bộ 6 endpoint Báo cáo & Thống kê Admin mới.
 const { successResponse } = require("../../utils/common/http");
-const { sendXlsxResponse } = require("../../utils/files/exportExcel");
+const { sendXlsx } = require("../../utils/files/exportExcel");
 const adminReportsService = require("./reports.service");
-const adminFinancialReportService = require("./financialReport.service");
+const reportExcelService = require("./reportExcel.service");
 
 const adminReportsController = {
-  async getMerchantReport(req, res, next) {
+  async getFeeRevenue(req, res, next) {
     try {
+      const data = await adminReportsService.getFeeRevenue(req.query);
       return successResponse(
         res,
         200,
-        "Báo cáo phí Merchant",
-        await adminReportsService.report(req.query),
+        "Lấy báo cáo doanh thu phí thành công",
+        data,
       );
-    } catch (e) {
-      return next(e);
+    } catch (err) {
+      next(err);
     }
   },
 
-  async getGrowthReport(req, res, next) {
+  async getCashflow(req, res, next) {
     try {
+      const data = await adminReportsService.getCashflow(req.query);
       return successResponse(
         res,
         200,
-        "Tăng trưởng theo kỳ",
-        await adminReportsService.growth(req.query),
+        "Lấy báo cáo dòng tiền và giao dịch thành công",
+        data,
       );
-    } catch (e) {
-      return next(e);
+    } catch (err) {
+      next(err);
     }
   },
 
-  async getLoginStats(req, res, next) {
+  async getMerchants(req, res, next) {
     try {
+      const data = await adminReportsService.getMerchants(req.query);
       return successResponse(
         res,
         200,
-        "Đăng nhập Mobile App",
-        await adminReportsService.logins(req.query),
+        "Lấy báo cáo đối tác Merchant thành công",
+        data,
       );
-    } catch (e) {
-      return next(e);
+    } catch (err) {
+      next(err);
     }
   },
 
-  async exportFinancialReport(req, res, next) {
+  async getGateway(req, res, next) {
+    try {
+      const data = await adminReportsService.getGateway(req.query);
+      return successResponse(
+        res,
+        200,
+        "Lấy báo cáo cổng thanh toán thành công",
+        data,
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async getGrowthActivity(req, res, next) {
+    try {
+      const data = await adminReportsService.getGrowthActivity(req.query);
+      return successResponse(
+        res,
+        200,
+        "Lấy báo cáo tăng trưởng và hoạt động thành công",
+        data,
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async exportExecutiveReport(req, res, next) {
     try {
       const { buffer, fileName } =
-        await adminFinancialReportService.exportFinancialReport(
-          req.query,
-          req.user.user_id,
-        );
-      return sendXlsxResponse(res, { buffer: Buffer.from(buffer), fileName });
-    } catch (e) {
-      return next(e);
+        await reportExcelService.exportExecutiveWorkbook(req.query, {
+          adminUser: req.user || {},
+        });
+      return sendXlsx(res, { buffer, fileName });
+    } catch (err) {
+      next(err);
     }
   },
 };

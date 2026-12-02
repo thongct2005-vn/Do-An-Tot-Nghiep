@@ -3,13 +3,19 @@ require("dotenv").config({ path: path.join(__dirname, "../.env") });
 
 const pool = require("../src/config/database");
 const { resolveAdminDateRange } = require("../src/utils/common/dateRange");
-const { REPORT_SQL } = require("../src/admin/reports/reports.service");
 
 const REPORT_ROLLUP_LOCK_KEY = 2026111602;
 const CHUNK_DAYS = 14;
 
-async function main() {
-  const client = await pool.connect();
+async function runReportBackfill(db = pool, options = {}) {
+  const silent = Boolean(options.silent);
+  const log = (...a) => {
+    if (!silent) console.log(...a);
+  };
+  const logTable = (rows) => {
+    if (!silent) console.table(rows);
+  };
+  const client = await db.connect();
   try {
     const boundsRes = await client.query(`
       SELECT
@@ -21,10 +27,10 @@ async function main() {
         ) AS min_hour
     `);
 
-    const cutoff = boundsRes.rows[0].cutoff;
+    const cutoff = options.cutoff ? new Date(options.cutoff) : boundsRes.rows[0].cutoff;
     const minHour = boundsRes.rows[0].min_hour;
-    console.log("Target report rollup_until (00:00 Asia/Ho_Chi_Minh):", cutoff.toISOString());
-    console.log("Earliest source hour:", minHour ? minHour.toISOString() : "none");
+    log("Target report rollup_until (00:00 Asia/Ho_Chi_Minh):", cutoff.toISOString());
+    log("Earliest source hour:", minHour ? minHour.toISOString() : "none");
 
     const startMs = Date.now();
 
@@ -83,6 +89,7 @@ async function main() {
           WHERE l.fee_type = 'QR_FEE'
             AND t.status IN ('SUCCESS', 'COMPLETED')
             AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+            AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
             AND l.created_at >= $1
             AND l.created_at < $2
           GROUP BY 1, 2, 3
@@ -111,6 +118,7 @@ async function main() {
           JOIN public.users u ON u.id = t.destination_user_id AND u.role = 'MERCHANT'
           WHERE t.status IN ('SUCCESS', 'COMPLETED')
             AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+            AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
             AND t.created_at >= $1
             AND t.created_at < $2
           GROUP BY 1, 2, 3
@@ -173,7 +181,7 @@ async function main() {
         totalTxRows += txRes.rowCount || 0;
         totalGwRows += gwRes.rowCount || 0;
 
-        console.log(
+        log(
           `Chunk ${chunkIdx} [${chunkStart.toISOString()} .. ${chunkEnd.toISOString()}): ` +
             `fee=${feeRes.rowCount}, tx=${txRes.rowCount}, gw=${gwRes.rowCount}`,
         );
@@ -189,12 +197,12 @@ async function main() {
     }
 
     const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(2);
-    console.log(
+    log(
       `Backfill committed in ${elapsedSec}s: feeRows=${totalFeeRows}, txRows=${totalTxRows}, gwRows=${totalGwRows}`,
     );
 
     // Parity verification 1: Full cutoff rollup tables vs raw source tables
-    const feeParity = await pool.query(
+    const feeParity = await db.query(
       `
       SELECT
         COALESCE(raw.type, r.transaction_type) AS type,
@@ -210,6 +218,7 @@ async function main() {
         WHERE l.fee_type = 'QR_FEE'
           AND t.status IN ('SUCCESS', 'COMPLETED')
           AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+          AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
           AND l.created_at < $1
         GROUP BY 1
       ) raw
@@ -223,15 +232,15 @@ async function main() {
       `,
       [cutoff],
     );
-    console.log("Fee parity check:");
-    console.table(feeParity.rows);
+    log("Fee parity check:");
+    logTable(feeParity.rows);
     for (const r of feeParity.rows) {
       if (r.raw_fee !== r.rollup_fee || r.raw_cnt !== r.rollup_cnt) {
         throw new Error(`Fee parity mismatch: ${JSON.stringify(r)}`);
       }
     }
 
-    const txParity = await pool.query(
+    const txParity = await db.query(
       `
       SELECT
         COALESCE(raw.type, r.transaction_type) AS type,
@@ -247,6 +256,7 @@ async function main() {
         JOIN public.users u ON u.id = t.destination_user_id AND u.role = 'MERCHANT'
         WHERE t.status IN ('SUCCESS', 'COMPLETED')
           AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+          AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
           AND t.created_at < $1
         GROUP BY 1
       ) raw
@@ -260,15 +270,15 @@ async function main() {
       `,
       [cutoff],
     );
-    console.log("Merchant TX parity check:");
-    console.table(txParity.rows);
+    log("Merchant TX parity check:");
+    logTable(txParity.rows);
     for (const r of txParity.rows) {
       if (r.raw_cnt !== r.rollup_cnt || r.raw_amt !== r.rollup_amt || r.raw_mfee !== r.rollup_mfee) {
         throw new Error(`TX parity mismatch: ${JSON.stringify(r)}`);
       }
     }
 
-    const gwParity = await pool.query(
+    const gwParity = await db.query(
       `
       SELECT
         COALESCE(raw.has_order_id, r.has_order_id) AS has_order_id,
@@ -315,8 +325,8 @@ async function main() {
       `,
       [cutoff],
     );
-    console.log("Gateway parity check:");
-    console.table(gwParity.rows);
+    log("Gateway parity check:");
+    logTable(gwParity.rows);
     for (const r of gwParity.rows) {
       for (const col of ["total", "success", "pending", "expired", "failed", "cancelled"]) {
         if (r[`raw_${col}`] !== r[`rollup_${col}`]) {
@@ -325,13 +335,13 @@ async function main() {
       }
     }
 
-    // Parity verification 2: End-to-end Hybrid windows (Hôm nay, Tháng này, Năm nay) vs REPORT_SQL
+    // Parity verification 2: End-to-end Hybrid windows (Hôm nay, Tháng này, Năm nay) vs direct raw tables
     const defaultRange = resolveAdminDateRange(); // month
     const todayStr = defaultRange.endDate;
     const windows = [
-      { label: "Hôm nay", range: resolveAdminDateRange(todayStr, todayStr), group: "day" },
-      { label: "Tháng này", range: defaultRange, group: "day" },
-      { label: "Năm nay", range: resolveAdminDateRange(`${todayStr.slice(0, 4)}-01-01`, todayStr), group: "month" },
+      { label: "Hôm nay", range: resolveAdminDateRange(todayStr, todayStr) },
+      { label: "Tháng này", range: defaultRange },
+      { label: "Năm nay", range: resolveAdminDateRange(`${todayStr.slice(0, 4)}-01-01`, todayStr) },
     ];
 
     for (const w of windows) {
@@ -340,12 +350,64 @@ async function main() {
       const splitMs = Math.min(Math.max(cutoff.getTime(), s.getTime()), e.getTime());
       const split = new Date(splitMs);
 
-      const rawData = (
-        await pool.query(REPORT_SQL, [s, e, null, null, w.group, 20, 0])
-      ).rows[0].data;
+      const rawOverview = (
+        await db.query(
+          `
+          SELECT
+            (
+              SELECT COALESCE(SUM(l.amount), 0)::bigint
+              FROM public.fee_ledger_entries l
+              JOIN public.transactions t ON t.id = l.transaction_id
+              JOIN public.users u ON u.id = t.destination_user_id AND u.role = 'MERCHANT'
+              WHERE l.fee_type = 'QR_FEE'
+                AND t.status IN ('SUCCESS', 'COMPLETED')
+                AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+                AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
+                AND l.created_at >= $1 AND l.created_at < $2
+            ) AS revenue,
+            (
+              SELECT COALESCE(SUM(t.amount), 0)::bigint
+              FROM public.transactions t
+              JOIN public.users u ON u.id = t.destination_user_id AND u.role = 'MERCHANT'
+              WHERE t.status IN ('SUCCESS', 'COMPLETED')
+                AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+                AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
+                AND t.created_at >= $1 AND t.created_at < $2
+            ) AS gross,
+            (
+              SELECT COUNT(*)::bigint
+              FROM public.transactions t
+              JOIN public.users u ON u.id = t.destination_user_id AND u.role = 'MERCHANT'
+              WHERE t.status IN ('SUCCESS', 'COMPLETED')
+                AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+                AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
+                AND t.created_at >= $1 AND t.created_at < $2
+            ) AS transactions,
+            gw.total::bigint AS gw_total,
+            gw.success::bigint AS gw_success,
+            gw.pending::bigint AS gw_pending,
+            gw.expired::bigint AS gw_expired,
+            gw.failed::bigint AS gw_failed,
+            gw.cancelled::bigint AS gw_cancelled
+          FROM (
+            SELECT
+              COUNT(*) AS total,
+              COUNT(*) FILTER (WHERE pr.status IN ('SUCCESS', 'PAID')) AS success,
+              COUNT(*) FILTER (WHERE pr.status = 'PENDING') AS pending,
+              COUNT(*) FILTER (WHERE pr.status = 'EXPIRED') AS expired,
+              COUNT(*) FILTER (WHERE pr.status = 'FAILED') AS failed,
+              COUNT(*) FILTER (WHERE pr.status = 'CANCELLED') AS cancelled
+            FROM public.payment_requests pr
+            JOIN public.users u ON u.id = pr.destination_user_id AND u.role = 'MERCHANT'
+            WHERE pr.order_id IS NOT NULL AND pr.created_at >= $1 AND pr.created_at < $2
+          ) gw
+          `,
+          [s, e],
+        )
+      ).rows[0];
 
       const hybridOverview = (
-        await pool.query(
+        await db.query(
           `
           WITH f AS (
             SELECT COALESCE(SUM(fee_amount), 0) AS rev FROM public.report_merchant_fee_hourly WHERE bucket_hour >= $1 AND bucket_hour < $2
@@ -355,7 +417,9 @@ async function main() {
             JOIN public.transactions t ON t.id = l.transaction_id
             JOIN public.users u ON u.id = t.destination_user_id AND u.role = 'MERCHANT'
             WHERE l.fee_type = 'QR_FEE' AND t.status IN ('SUCCESS', 'COMPLETED')
-              AND t.transaction_type IN ('PAYMENT', 'TRANSFER') AND l.created_at >= $2 AND l.created_at < $3
+              AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+              AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
+              AND l.created_at >= $2 AND l.created_at < $3
           ), tx AS (
             SELECT COALESCE(SUM(tx_amount), 0) AS gross, COALESCE(SUM(tx_count), 0) AS cnt
             FROM public.report_merchant_tx_hourly WHERE bucket_hour >= $1 AND bucket_hour < $2
@@ -364,7 +428,9 @@ async function main() {
             FROM public.transactions t
             JOIN public.users u ON u.id = t.destination_user_id AND u.role = 'MERCHANT'
             WHERE t.status IN ('SUCCESS', 'COMPLETED')
-              AND t.transaction_type IN ('PAYMENT', 'TRANSFER') AND t.created_at >= $2 AND t.created_at < $3
+              AND t.transaction_type IN ('PAYMENT', 'TRANSFER')
+              AND COALESCE(t.fee_rate_snapshot->>'operation_type', '') <> 'REVERSAL'
+              AND t.created_at >= $2 AND t.created_at < $3
           ), gw AS (
             SELECT COALESCE(SUM(total_requests), 0) AS total, COALESCE(SUM(success_count), 0) AS success,
               COALESCE(SUM(pending_count), 0) AS pending, COALESCE(SUM(expired_count), 0) AS expired,
@@ -394,17 +460,17 @@ async function main() {
       ).rows[0];
 
       const cmp = {
-        revenue: [Number(rawData.overview.revenue), Number(hybridOverview.revenue)],
-        gross: [Number(rawData.overview.gross), Number(hybridOverview.gross)],
-        transactions: [Number(rawData.overview.transactions), Number(hybridOverview.transactions)],
-        gw_total: [Number(rawData.gateway.total), Number(hybridOverview.gw_total)],
-        gw_success: [Number(rawData.gateway.success), Number(hybridOverview.gw_success)],
-        gw_pending: [Number(rawData.gateway.pending), Number(hybridOverview.gw_pending)],
-        gw_expired: [Number(rawData.gateway.expired), Number(hybridOverview.gw_expired)],
-        gw_failed: [Number(rawData.gateway.failed), Number(hybridOverview.gw_failed)],
-        gw_cancelled: [Number(rawData.gateway.cancelled), Number(hybridOverview.gw_cancelled)],
+        revenue: [Number(rawOverview.revenue), Number(hybridOverview.revenue)],
+        gross: [Number(rawOverview.gross), Number(hybridOverview.gross)],
+        transactions: [Number(rawOverview.transactions), Number(hybridOverview.transactions)],
+        gw_total: [Number(rawOverview.gw_total), Number(hybridOverview.gw_total)],
+        gw_success: [Number(rawOverview.gw_success), Number(hybridOverview.gw_success)],
+        gw_pending: [Number(rawOverview.gw_pending), Number(hybridOverview.gw_pending)],
+        gw_expired: [Number(rawOverview.gw_expired), Number(hybridOverview.gw_expired)],
+        gw_failed: [Number(rawOverview.gw_failed), Number(hybridOverview.gw_failed)],
+        gw_cancelled: [Number(rawOverview.gw_cancelled), Number(hybridOverview.gw_cancelled)],
       };
-      console.log(`Window [${w.label}] parity:`, cmp);
+      log(`Window [${w.label}] parity:`, cmp);
       for (const [k, [rv, hv]] of Object.entries(cmp)) {
         if (rv !== hv) {
           throw new Error(`Window [${w.label}] parity mismatch on ${k}: raw=${rv}, hybrid=${hv}`);
@@ -412,14 +478,34 @@ async function main() {
       }
     }
 
-    console.log("ALL Report Hybrid Rollup Backfill & Parity checks PASSED (0 discrepancy)!");
+    log("ALL Report Hybrid Rollup Backfill & Parity checks PASSED (0 discrepancy)!");
+    return {
+      cutoff,
+      totalFeeRows,
+      totalTxRows,
+      totalGwRows,
+      feeParity: feeParity.rows,
+      txParity: txParity.rows,
+      gwParity: gwParity.rows,
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
   } finally {
     client.release();
-    await pool.end();
   }
 }
 
-main().catch((err) => {
-  console.error("Report backfill failed:", err);
-  process.exit(1);
-});
+if (require.main === module) {
+  runReportBackfill(pool)
+    .then(async () => {
+      await pool.end();
+    })
+    .catch(async (err) => {
+      console.error("Report backfill failed:", err);
+      await pool.end().catch(() => {});
+      process.exit(1);
+    });
+}
+
+module.exports = { runReportBackfill };

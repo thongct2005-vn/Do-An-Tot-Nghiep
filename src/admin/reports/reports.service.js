@@ -199,15 +199,21 @@ const adminReportsService = {
       parsed.groupBy,
     );
 
-    const dbRows = await adminReportsRepository.getCashflowByBucket(
-      {
-        startInstant: parsed.startInstant,
-        nextDayInstant: parsed.nextDayInstant,
-        groupBy: parsed.groupBy,
-        transactionType: parsed.transactionType,
-      },
-      options,
-    );
+    const [dbRows, liquiditySnapshot] = await Promise.all([
+      adminReportsRepository.getCashflowByBucket(
+        {
+          startInstant: parsed.startInstant,
+          nextDayInstant: parsed.nextDayInstant,
+          groupBy: parsed.groupBy,
+          transactionType: parsed.transactionType,
+        },
+        options,
+      ),
+      adminReportsRepository.getSystemLiquiditySnapshot({
+        db: options.db,
+        snapshotAt: options.snapshotAt || null,
+      }),
+    ]);
 
     const rowMap = new Map(dbRows.map((r) => [String(r.bucket_key), r]));
 
@@ -376,6 +382,7 @@ const adminReportsService = {
       summary: { totals, averages, shares },
       chart,
       rows,
+      liquidity_snapshot: liquiditySnapshot,
     });
   },
 

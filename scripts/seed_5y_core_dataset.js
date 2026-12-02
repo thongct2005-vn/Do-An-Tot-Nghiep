@@ -45,6 +45,30 @@ const SEED_KYC_LIKE = "SEED5Y-KYC-%";
 const SEED_REF_LIKE = "REF5Y%";
 const SYSTEM_FEE_WALLET_ID = "00000000-0000-7000-8000-000000000001";
 const SYSTEM_POSTPAID_WALLET_ID = "00000000-0000-7000-8000-000000000002";
+const POSTPAID_POOL_INITIAL_CAPITAL = 100_000_000_000n;
+
+/**
+ * Đối soát số dư Quỹ nguồn Ví trả sau theo đúng bất biến vốn gốc 100 tỷ:
+ *   SYSTEM_POSTPAID_WALLET.balance = 100.000.000.000 - SUM(nợ gốc đang cho vay trong postpaid_wallets)
+ */
+async function reconcileSystemPostpaidWalletBalanceTx(client) {
+  const res = await client.query(`
+    SELECT COALESCE(SUM(used_amount - service_fee_amount - late_fee_amount), 0)::bigint AS principal_outstanding
+      FROM public.postpaid_wallets
+  `);
+  const principalOutstanding = BigInt(res.rows[0]?.principal_outstanding || 0);
+  const reconciledBalance = POSTPAID_POOL_INITIAL_CAPITAL - principalOutstanding;
+  if (reconciledBalance < 0n || reconciledBalance > POSTPAID_POOL_INITIAL_CAPITAL) {
+    throw new Error(
+      `SYSTEM_POSTPAID_WALLET reconciled balance out of bounds: ${reconciledBalance.toString()} (principalOutstanding=${principalOutstanding.toString()})`,
+    );
+  }
+  await client.query(
+    `UPDATE public.users SET balance = $1::bigint, updated_at = NOW() WHERE id = $2::uuid`,
+    [reconciledBalance.toString(), SYSTEM_POSTPAID_WALLET_ID],
+  );
+  return { principalOutstanding, reconciledBalance };
+}
 
 const TRIGGER_TABLES = [
   "public.transactions",
@@ -2074,11 +2098,15 @@ async function seedPostpaidAndSyncFeeWallet(
     [grandTotalNewFees.toString(), SYSTEM_FEE_WALLET_ID],
   );
 
+  // 6. Đối soát SYSTEM_POSTPAID_WALLET.balance = 100 tỷ - tổng nợ gốc đang cho vay
+  const { principalOutstanding, reconciledBalance: postpaidPoolBalance } =
+    await reconcileSystemPostpaidWalletBalanceTx(client);
+
   await client.query("COMMIT");
 
   const sec = ((Date.now() - startMs) / 1000).toFixed(2);
   console.log(
-    `[Phase 3 & 4] Đã nạp ${sim.wallets.length} postpaid_wallets, ${sim.entries.length} postpaid_entries, ${sim.txList.length} tx, ${chainedFees.length} fee entries; cộng ${grandTotalNewFees.toString()}đ vào SYSTEM_FEE_WALLET (${sec}s).`,
+    `[Phase 3 & 4] Đã nạp ${sim.wallets.length} postpaid_wallets, ${sim.entries.length} postpaid_entries, ${sim.txList.length} tx, ${chainedFees.length} fee entries; cộng ${grandTotalNewFees.toString()}đ vào SYSTEM_FEE_WALLET; đối soát SYSTEM_POSTPAID_WALLET = ${postpaidPoolBalance.toString()}đ (nợ gốc đang cho vay: ${principalOutstanding.toString()}đ) (${sec}s).`,
   );
 
   return {
@@ -2088,6 +2116,8 @@ async function seedPostpaidAndSyncFeeWallet(
     postpaidFeeCount: chainedFees.length,
     postpaidFeeSum,
     grandTotalNewFees,
+    postpaidPoolBalance,
+    principalOutstanding,
   };
 }
 
@@ -2132,6 +2162,23 @@ async function verifyEndToEndParity(db, expectedFeeWalletBalance) {
   if (expectedFeeWalletBalance !== null && actualBal !== BigInt(expectedFeeWalletBalance)) {
     throw new Error(
       `SYSTEM_FEE_WALLET balance mismatch: expected=${expectedFeeWalletBalance}, actual=${actualBal}`,
+    );
+  }
+
+  // 3b. Kiểm tra bất biến Quỹ nguồn Ví trả sau: balance + nợ gốc đang cho vay == 100 tỷ
+  const poolVerifyRes = await db.query(
+    `
+    SELECT
+      (SELECT balance::bigint FROM public.users WHERE id = $1::uuid) AS pool_balance,
+      (SELECT COALESCE(SUM(used_amount - service_fee_amount - late_fee_amount), 0)::bigint FROM public.postpaid_wallets) AS principal_outstanding
+    `,
+    [SYSTEM_POSTPAID_WALLET_ID],
+  );
+  const actualPoolBal = BigInt(poolVerifyRes.rows[0].pool_balance);
+  const totalPrincipalOut = BigInt(poolVerifyRes.rows[0].principal_outstanding);
+  if (actualPoolBal + totalPrincipalOut !== POSTPAID_POOL_INITIAL_CAPITAL || actualPoolBal > POSTPAID_POOL_INITIAL_CAPITAL) {
+    throw new Error(
+      `SYSTEM_POSTPAID_WALLET invariant mismatch: pool=${actualPoolBal}, principalOutstanding=${totalPrincipalOut}, sum=${actualPoolBal + totalPrincipalOut} (expected ${POSTPAID_POOL_INITIAL_CAPITAL})`,
     );
   }
 
@@ -2195,9 +2242,15 @@ async function verifyEndToEndParity(db, expectedFeeWalletBalance) {
   }
 
   console.log(
-    `[Verify] ALL CHECKS PASSED (triggersEnabled=${triggerCount}, postpaidInvariants=OK, systemFeeWallet=${actualBal.toString()}).`,
+    `[Verify] ALL CHECKS PASSED (triggersEnabled=${triggerCount}, postpaidInvariants=OK, systemFeeWallet=${actualBal.toString()}, systemPostpaidWallet=${actualPoolBal.toString()}, principalOutstanding=${totalPrincipalOut.toString()}).`,
   );
-  return { triggerCount, actualFeeWalletBalance: actualBal, mongoParity };
+  return {
+    triggerCount,
+    actualFeeWalletBalance: actualBal,
+    actualPostpaidPoolBalance: actualPoolBal,
+    principalOutstanding: totalPrincipalOut,
+    mongoParity,
+  };
 }
 
 /**
@@ -2246,6 +2299,12 @@ async function runRollback(db = pool, { skipMongo = false } = {}) {
       );
       console.log(`  - Đã hoàn nguyên SYSTEM_FEE_WALLET.balance: -${deletedFeeSum.toString()}đ`);
     }
+
+    const { principalOutstanding: remPrincipal, reconciledBalance: restoredPoolBal } =
+      await reconcileSystemPostpaidWalletBalanceTx(client);
+    console.log(
+      `  - Đã đối soát lại SYSTEM_POSTPAID_WALLET.balance = ${restoredPoolBal.toString()}đ (nợ gốc còn lại: ${remPrincipal.toString()}đ)`,
+    );
     await client.query("COMMIT");
 
     await setRollupTriggersEnabled(client, true);

@@ -473,17 +473,17 @@ function buildFeeRevenueSheet(wb, payload, periodLabel, groupLabel) {
 
 // --- SHEET 03: DÒNG TIỀN & GIAO DỊCH (10 cột) ---
 function buildCashflowSheet(wb, payload, periodLabel, groupLabel) {
-  const { cashflow, meta } = payload;
+  const { cashflow, liquidity = {}, meta } = payload;
   const ws = wb.addWorksheet(SHEET_NAMES.CASHFLOW, {
     views: [{ state: "frozen", ySplit: 4 }],
   });
 
   const colSpecs = [
-    { header: "Thời gian", minWidth: 16 },
+    { header: "Thời gian", minWidth: 16, maxWidth: 42, wrapText: true },
     { header: "Nạp tiền", minWidth: 24, isMoney: true },
     { header: "Rút tiền", minWidth: 24, isMoney: true },
     { header: "Dòng tiền ròng", minWidth: 25, isMoney: true },
-    { header: "Thanh toán QR", minWidth: 24, isMoney: true },
+    { header: "Thanh toán QR", minWidth: 24, maxWidth: 42, isMoney: true, wrapText: true },
     { header: "Chuyển tiền", minWidth: 24, isMoney: true },
     { header: "Hoàn tiền Merchant", minWidth: 22, isMoney: true },
     { header: "GD thành công", minWidth: 16 },
@@ -620,7 +620,171 @@ function buildCashflowSheet(wb, payload, periodLabel, groupLabel) {
     };
   }
 
-  autoFitColumns(ws, colSpecs, { headerRows: [4], skipMergeRows: new Set([1, 2]) });
+  // --- MỤC 3.2: TỔNG QUAN SỐ DƯ & THANH KHOẢN HIỆN TẠI (XẾP DỌC DƯỚI BẢNG DÒNG TIỀN) ---
+  const skipMergeRows = new Set([1, 2]);
+  const headerRows = [4];
+  const liqSnapshotText = formatVnTimestamp(liquidity.snapshot_at || meta.snapshot_at);
+
+  const liqBannerRow = shareRow + 3;
+  styleSectionBanner(
+    ws,
+    liqBannerRow,
+    colSpecs.length,
+    `3.2 TỔNG QUAN SỐ DƯ & THANH KHOẢN HIỆN TẠI (CHỐT LÚC ${liqSnapshotText} — KHÔNG PHỤ THUỘC KỲ LỌC)`,
+  );
+  skipMergeRows.add(liqBannerRow);
+
+  const liqColCount = 5;
+  const liqHeaderRowIdx = liqBannerRow + 1;
+  headerRows.push(liqHeaderRowIdx);
+  const liqHeadRow = ws.getRow(liqHeaderRowIdx);
+  liqHeadRow.values = [
+    "Hạng mục ví",
+    "Số lượng ví",
+    "Số dư hiện tại (VND)",
+    "Tỷ trọng (%)",
+    "Bản chất / Ghi chú",
+  ];
+  styleTableHeader(liqHeadRow, liqColCount);
+
+  const userWalletCount = Number(liquidity.user_wallet_count || 0);
+  const userBalance = Number(liquidity.user_balance || 0);
+  const merchantWalletCount = Number(liquidity.merchant_wallet_count || 0);
+  const merchantBalance = Number(liquidity.merchant_balance || 0);
+  const customerWalletCount =
+    liquidity.customer_wallet_count !== undefined
+      ? Number(liquidity.customer_wallet_count)
+      : userWalletCount + merchantWalletCount;
+  const customerFloatBalance =
+    liquidity.customer_float_balance !== undefined
+      ? Number(liquidity.customer_float_balance)
+      : userBalance + merchantBalance;
+
+  const feeWalletCount = Number(liquidity.system_fee_wallet_count || 0);
+  const feeBalance = Number(liquidity.system_fee_balance || 0);
+  const postpaidWalletCount = Number(liquidity.system_postpaid_wallet_count || 0);
+  const postpaidBalance = Number(liquidity.system_postpaid_balance || 0);
+  const extraOtherWalletCount = Number(liquidity.system_other_wallet_count || 0);
+  const extraOtherBalance =
+    Number(liquidity.system_other_balance || 0) + Number(liquidity.other_balance || 0);
+  const includeOtherRow = extraOtherWalletCount > 0 || extraOtherBalance !== 0;
+
+  const totalWalletCount =
+    customerWalletCount + feeWalletCount + postpaidWalletCount + (includeOtherRow ? extraOtherWalletCount : 0);
+  const totalSystemBalance =
+    customerFloatBalance + feeBalance + postpaidBalance + (includeOtherRow ? extraOtherBalance : 0);
+
+  const userRow = liqHeaderRowIdx + 1;
+  const merchantRow = userRow + 1;
+  const floatRow = merchantRow + 1;
+  const feeRow = floatRow + 1;
+  const postpaidRow = feeRow + 1;
+  const otherRow = includeOtherRow ? postpaidRow + 1 : null;
+  const liqTotalRow = includeOtherRow ? otherRow + 1 : postpaidRow + 1;
+
+  const writeLiqRow = (rowIdx, { label, countVal, balVal, note, zebraIdx, isSubtotal = false, isTotal = false }) => {
+    const row = ws.getRow(rowIdx);
+    if (isTotal) {
+      styleTotalRow(row, liqColCount);
+    } else if (isSubtotal) {
+      styleShareRow(row, liqColCount);
+    } else {
+      styleDataRow(row, zebraIdx, liqColCount);
+    }
+    row.getCell(1).value = label;
+    row.getCell(1).alignment = { vertical: "middle", horizontal: "left", wrapText: true };
+    if (isSubtotal || isTotal) {
+      row.getCell(1).font = {
+        bold: true,
+        size: isTotal ? 10.5 : 10,
+        color: { argb: isSubtotal ? COLORS.NAVY : COLORS.SLATE_DARK },
+      };
+    }
+
+    setNumCell(row.getCell(2), countVal, INT_FMT, { bold: isSubtotal || isTotal });
+    setNumCell(row.getCell(3), balVal, VND_FMT, { bold: isSubtotal || isTotal });
+
+    const balNum =
+      balVal && typeof balVal === "object" && "result" in balVal
+        ? Number(balVal.result || 0)
+        : Number(balVal || 0);
+    setNumCell(
+      row.getCell(4),
+      isTotal
+        ? { formula: `IF(C${liqTotalRow}=0,0,1)`, result: totalSystemBalance > 0 ? 1 : 0 }
+        : {
+            formula: `IF($C$${liqTotalRow}=0,0,C${rowIdx}/$C$${liqTotalRow})`,
+            result: safeDivide(balNum, totalSystemBalance),
+          },
+      PCT_FMT,
+      { bold: isSubtotal || isTotal },
+    );
+
+    row.getCell(5).value = note;
+    row.getCell(5).alignment = { vertical: "middle", horizontal: "left", wrapText: true };
+  };
+
+  writeLiqRow(userRow, {
+    label: "Ví Người dùng",
+    countVal: userWalletCount,
+    balVal: userBalance,
+    note: "Tiền lưu ký của khách hàng cá nhân",
+    zebraIdx: 0,
+  });
+  writeLiqRow(merchantRow, {
+    label: "Ví Merchant",
+    countVal: merchantWalletCount,
+    balVal: merchantBalance,
+    note: "Tiền lưu ký của đối tác Merchant",
+    zebraIdx: 1,
+  });
+  writeLiqRow(floatRow, {
+    label: "Tổng tiền lưu ký (Khách hàng & Merchant)",
+    countVal: { formula: `SUM(B${userRow}:B${merchantRow})`, result: customerWalletCount },
+    balVal: { formula: `SUM(C${userRow}:C${merchantRow})`, result: customerFloatBalance },
+    note: "Nghĩa vụ thanh toán với khách hàng & đối tác",
+    isSubtotal: true,
+  });
+  writeLiqRow(feeRow, {
+    label: "Ví phí hệ thống",
+    countVal: feeWalletCount,
+    balVal: feeBalance,
+    note: "Doanh thu phí tích lũy thuộc về hệ thống",
+    zebraIdx: 0,
+  });
+  writeLiqRow(postpaidRow, {
+    label: "Quỹ nguồn Ví trả sau",
+    countVal: postpaidWalletCount,
+    balVal: postpaidBalance,
+    note: "Vốn nguồn ứng trước cho Ví trả sau",
+    zebraIdx: 1,
+  });
+  if (includeOtherRow) {
+    writeLiqRow(otherRow, {
+      label: "Ví hệ thống khác",
+      countVal: extraOtherWalletCount,
+      balVal: extraOtherBalance,
+      note: "Số dư các ví hệ thống bổ sung",
+      zebraIdx: 0,
+    });
+  }
+
+  const countSumFormula = includeOtherRow
+    ? `B${floatRow}+B${feeRow}+B${postpaidRow}+B${otherRow}`
+    : `B${floatRow}+B${feeRow}+B${postpaidRow}`;
+  const balSumFormula = includeOtherRow
+    ? `C${floatRow}+C${feeRow}+C${postpaidRow}+C${otherRow}`
+    : `C${floatRow}+C${feeRow}+C${postpaidRow}`;
+
+  writeLiqRow(liqTotalRow, {
+    label: "Tổng số dư toàn hệ thống",
+    countVal: { formula: countSumFormula, result: totalWalletCount },
+    balVal: { formula: balSumFormula, result: totalSystemBalance },
+    note: "Tổng số dư thực tế toàn bộ hệ thống ví",
+    isTotal: true,
+  });
+
+  autoFitColumns(ws, colSpecs, { headerRows, skipMergeRows });
   applyPrintSetup(ws, {
     printTitle: "3. Dòng tiền & Giao dịch — LumaPay",
     periodLabel,
@@ -628,7 +792,20 @@ function buildCashflowSheet(wb, payload, periodLabel, groupLabel) {
     printTitlesRow: "1:4",
   });
 
-  return { totalRow, shareRow, totalSr };
+  return {
+    totalRow,
+    shareRow,
+    totalSr,
+    liquidity: {
+      userRow,
+      merchantRow,
+      floatRow,
+      feeRow,
+      postpaidRow,
+      otherRow,
+      totalRow: liqTotalRow,
+    },
+  };
 }
 
 // --- SHEET 04: ĐỐI TÁC MERCHANT (TOÀN BỘ MERCHANT TRONG KỲ — 10 cột) ---
@@ -1086,7 +1263,7 @@ function buildGrowthSheet(wb, payload, periodLabel, groupLabel) {
 
 // --- SHEET 01: TỔNG HỢP QUẢN TRỊ (XẾP DỌC 100%, LIÊN KẾT CÔNG THỨC XUYÊN SHEET, ĐỐI SOÁT CHÉO & CHỮ KÝ) ---
 function populateSummarySheet(ws, payload, refs, periodLabel, prevPeriodLabel, groupLabel) {
-  const { meta, feeRevenue, cashflow, merchants, gateway, growth, previous } = payload;
+  const { meta, feeRevenue, cashflow, liquidity = {}, merchants, gateway, growth, previous } = payload;
 
   const colSpecs = [
     { header: "Chỉ tiêu quản trị", minWidth: 38, maxWidth: 46, wrapText: true },
@@ -1361,8 +1538,170 @@ function populateSummarySheet(ws, payload, refs, periodLabel, prevPeriodLabel, g
 
   r += 1;
 
-  // --- PHẦN III: ĐỐI SOÁT CHÉO TỰ ĐỘNG GIỮA CÁC BẢNG KÊ ---
-  styleSectionBanner(ws, r, lastCol, "PHẦN III. ĐỐI SOÁT CHÉO TỰ ĐỘNG GIỮA CÁC BẢNG KÊ");
+  // --- PHẦN III: TỔNG QUAN SỐ DƯ & THANH KHOẢN HIỆN TẠI (LIÊN KẾT CÔNG THỨC TỪ SHEET 03) ---
+  styleSectionBanner(
+    ws,
+    r,
+    lastCol,
+    "PHẦN III. TỔNG QUAN SỐ DƯ & THANH KHOẢN HIỆN TẠI (TẠI THỜI ĐIỂM SNAPSHOT)",
+  );
+  skipMergeRows.add(r);
+  r += 1;
+
+  const liqHeadRowIdx = r;
+  headerRows.push(liqHeadRowIdx);
+  const liqHead = ws.getRow(liqHeadRowIdx);
+  liqHead.values = [
+    "Hạng mục số dư",
+    "Số dư hiện tại (VND)",
+    "Số lượng ví",
+    "Tỷ trọng (%)",
+    "Thời điểm chốt",
+    "Bản chất / Liên kết bảng kê",
+  ];
+  styleTableHeader(liqHead, lastCol);
+  r += 1;
+
+  const liqRefs = refs.cashflow.liquidity;
+  const liqSnapshotText = formatVnTimestamp(liquidity.snapshot_at || meta.snapshot_at);
+  const liqUserBal = Number(liquidity.user_balance || 0);
+  const liqMerchantBal = Number(liquidity.merchant_balance || 0);
+  const liqFloatBal =
+    liquidity.customer_float_balance !== undefined
+      ? Number(liquidity.customer_float_balance)
+      : liqUserBal + liqMerchantBal;
+  const liqFeeBal = Number(liquidity.system_fee_balance || 0);
+  const liqPostpaidBal = Number(liquidity.system_postpaid_balance || 0);
+  const liqUserCnt = Number(liquidity.user_wallet_count || 0);
+  const liqMerchantCnt = Number(liquidity.merchant_wallet_count || 0);
+  const liqFloatCnt =
+    liquidity.customer_wallet_count !== undefined
+      ? Number(liquidity.customer_wallet_count)
+      : liqUserCnt + liqMerchantCnt;
+  const liqFeeCnt = Number(liquidity.system_fee_wallet_count || 0);
+  const liqPostpaidCnt = Number(liquidity.system_postpaid_wallet_count || 0);
+  const liqOtherCnt = Number(liquidity.system_other_wallet_count || 0);
+  const liqOtherBal =
+    Number(liquidity.system_other_balance || 0) + Number(liquidity.other_balance || 0);
+  const liqTotalBal =
+    liqFloatBal + liqFeeBal + liqPostpaidBal + (liqRefs.otherRow ? liqOtherBal : 0);
+  const liqTotalCnt =
+    liqFloatCnt + liqFeeCnt + liqPostpaidCnt + (liqRefs.otherRow ? liqOtherCnt : 0);
+
+  const summaryLiquidityItems = [
+    {
+      label: "Ví Người dùng",
+      refRow: liqRefs.userRow,
+      bal: liqUserBal,
+      cnt: liqUserCnt,
+      note: "Liên kết Sheet 03 — Tiền lưu ký của khách hàng cá nhân",
+    },
+    {
+      label: "Ví Merchant",
+      refRow: liqRefs.merchantRow,
+      bal: liqMerchantBal,
+      cnt: liqMerchantCnt,
+      note: "Liên kết Sheet 03 — Tiền lưu ký của đối tác Merchant",
+    },
+    {
+      label: "Tổng tiền lưu ký (Khách hàng & Merchant)",
+      refRow: liqRefs.floatRow,
+      bal: liqFloatBal,
+      cnt: liqFloatCnt,
+      isSubtotal: true,
+      note: "Liên kết Sheet 03 — Nghĩa vụ thanh toán với khách hàng & đối tác",
+    },
+    {
+      label: "Ví phí hệ thống",
+      refRow: liqRefs.feeRow,
+      bal: liqFeeBal,
+      cnt: liqFeeCnt,
+      note: "Liên kết Sheet 03 — Doanh thu phí tích lũy thuộc về hệ thống",
+    },
+    {
+      label: "Quỹ nguồn Ví trả sau",
+      refRow: liqRefs.postpaidRow,
+      bal: liqPostpaidBal,
+      cnt: liqPostpaidCnt,
+      note: "Liên kết Sheet 03 — Vốn nguồn ứng trước cho Ví trả sau",
+    },
+    ...(liqRefs.otherRow
+      ? [
+          {
+            label: "Ví hệ thống khác",
+            refRow: liqRefs.otherRow,
+            bal: liqOtherBal,
+            cnt: liqOtherCnt,
+            note: "Liên kết Sheet 03 — Số dư các ví hệ thống bổ sung",
+          },
+        ]
+      : []),
+    {
+      label: "Tổng số dư toàn hệ thống",
+      refRow: liqRefs.totalRow,
+      bal: liqTotalBal,
+      cnt: liqTotalCnt,
+      isTotal: true,
+      note: "Liên kết Sheet 03 — Tổng số dư thực tế toàn bộ hệ thống ví",
+    },
+  ];
+
+  summaryLiquidityItems.forEach((item, idx) => {
+    const row = ws.getRow(r);
+    if (item.isTotal) {
+      styleTotalRow(row, lastCol);
+    } else if (item.isSubtotal) {
+      styleShareRow(row, lastCol);
+    } else {
+      styleDataRow(row, idx, lastCol);
+    }
+
+    row.getCell(1).value = item.label;
+    row.getCell(1).alignment = { vertical: "middle", horizontal: "left", wrapText: true };
+    if (item.isSubtotal || item.isTotal) {
+      row.getCell(1).font = {
+        bold: true,
+        size: item.isTotal ? 10.5 : 10,
+        color: { argb: item.isSubtotal ? COLORS.NAVY : COLORS.SLATE_DARK },
+      };
+    }
+
+    setNumCell(
+      row.getCell(2),
+      { formula: `'${SHEET_NAMES.CASHFLOW}'!C${item.refRow}`, result: item.bal },
+      VND_FMT,
+      { bold: Boolean(item.isSubtotal || item.isTotal) },
+    );
+    setNumCell(
+      row.getCell(3),
+      { formula: `'${SHEET_NAMES.CASHFLOW}'!B${item.refRow}`, result: item.cnt },
+      INT_FMT,
+      { bold: Boolean(item.isSubtotal || item.isTotal) },
+    );
+    setNumCell(
+      row.getCell(4),
+      {
+        formula: `'${SHEET_NAMES.CASHFLOW}'!D${item.refRow}`,
+        result: item.isTotal
+          ? liqTotalBal > 0
+            ? 1
+            : 0
+          : safeDivide(item.bal, liqTotalBal),
+      },
+      PCT_FMT,
+      { bold: Boolean(item.isSubtotal || item.isTotal) },
+    );
+    row.getCell(5).value = liqSnapshotText;
+    row.getCell(5).alignment = { vertical: "middle", horizontal: "center" };
+    row.getCell(6).value = item.note;
+    row.getCell(6).alignment = { vertical: "middle", horizontal: "left", wrapText: true };
+    r += 1;
+  });
+
+  r += 1;
+
+  // --- PHẦN IV: ĐỐI SOÁT CHÉO TỰ ĐỘNG GIỮA CÁC BẢNG KÊ ---
+  styleSectionBanner(ws, r, lastCol, "PHẦN IV. ĐỐI SOÁT CHÉO TỰ ĐỘNG GIỮA CÁC BẢNG KÊ");
   skipMergeRows.add(r);
   r += 1;
 
@@ -1445,8 +1784,8 @@ function populateSummarySheet(ws, payload, refs, periodLabel, prevPeriodLabel, g
 
   r += 1;
 
-  // --- PHẦN IV: GHI CHÚ PHƯƠNG PHÁP TỔNG HỢP ---
-  styleSectionBanner(ws, r, lastCol, "PHẦN IV. GHI CHÚ PHƯƠNG PHÁP TỔNG HỢP");
+  // --- PHẦN V: GHI CHÚ PHƯƠNG PHÁP TỔNG HỢP ---
+  styleSectionBanner(ws, r, lastCol, "PHẦN V. GHI CHÚ PHƯƠNG PHÁP TỔNG HỢP");
   skipMergeRows.add(r);
   r += 1;
 
@@ -1455,6 +1794,7 @@ function populateSummarySheet(ws, payload, refs, periodLabel, prevPeriodLabel, g
     "2. Doanh thu phí thực thu chỉ ghi nhận các khoản phí của giao dịch hoàn tất; loại trừ hoàn toàn giao dịch thất bại và giao dịch hoàn tiền thanh toán Merchant.",
     "3. Tỷ lệ thành công Cổng thanh toán tính trên các yêu cầu đã có kết quả cuối (Thành công, Hết hạn, Thất bại, Đã hủy), không đưa yêu cầu Đang chờ vào mẫu số.",
     "4. Số người dùng đăng nhập App duy nhất tại dòng Tổng là số tài khoản duy nhất trên toàn kỳ báo cáo, không cộng dồn theo từng mốc ngày/tuần/tháng.",
+    "5. Khối Tổng quan số dư & Thanh khoản hiện tại phản ánh số dư thực tế toàn hệ thống ví tại thời điểm chốt dữ liệu (Snapshot), độc lập với bộ lọc khoảng ngày kỳ báo cáo.",
   ];
   notes.forEach((line, idx) => {
     const row = ws.getRow(r);

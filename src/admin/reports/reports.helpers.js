@@ -364,6 +364,7 @@ function buildReportEnvelope({
   chart = { buckets: [], series: [] },
   rows = [],
   pagination,
+  liquidity_snapshot,
 }) {
   return {
     period,
@@ -383,6 +384,7 @@ function buildReportEnvelope({
     chart,
     rows,
     ...(pagination !== undefined ? { pagination } : {}),
+    ...(liquidity_snapshot !== undefined ? { liquidity_snapshot } : {}),
   };
 }
 

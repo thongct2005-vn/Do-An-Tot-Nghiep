@@ -9,6 +9,18 @@ const AUDIT_ACTIONS = Object.freeze({
   UNLOCK_REJECTED: "POSTPAID_UNLOCK_REJECTED",
 });
 
+/**
+ * Chuẩn hóa từ khóa mã ví rút gọn dạng `VTS-793B` (hoặc tiền tố cũ `WAL-POST-793B`)
+ * thành mẫu SQL ILIKE khớp chính xác phần đuôi 4 ký tự cuối của UUID `user_id`.
+ */
+function buildPostpaidShortCodeLikePattern(rawSearch) {
+  const trimmed = String(rawSearch || "").trim();
+  const match = /^(?:VTS|WAL-POST)-([a-zA-Z0-9]{1,4})$/i.exec(trimmed);
+  if (!match) return null;
+  const tail = match[1].toUpperCase();
+  return `%${tail}${"_".repeat(4 - tail.length)}`;
+}
+
 function mapWalletRow(row, vnToday) {
   const creditLimit = Number(row.credit_limit || 0);
   const usedAmount = Number(row.used_amount || 0);
@@ -87,6 +99,7 @@ function mapUnlockRequestRow(row) {
 
 module.exports = {
   AUDIT_ACTIONS,
+  buildPostpaidShortCodeLikePattern,
   mapWalletRow,
   mapUnlockRequestRow,
 };

@@ -9,6 +9,12 @@ const {
   computeHybridWindow,
 } = require("../dashboard/dashboardRollup");
 const { with42P01Fallback } = require("./reports.helpers");
+const { UUID_REGEX } = require("../../utils/common/validators");
+
+function resolveOptionalUuidEnv(envKey) {
+  const raw = String(process.env[envKey] || "").trim();
+  return raw && UUID_REGEX.test(raw) ? raw : null;
+}
 
 const VALID_PG_TRUNC_UNITS = new Set(["day", "week", "month", "quarter", "year"]);
 const PREV_BUCKET_KEY = "__PREV__";
@@ -1054,6 +1060,111 @@ const adminReportsRepository = {
       },
       runDirect,
     );
+  },
+
+  /**
+   * Snapshot số dư & thanh khoản tức thời toàn hệ thống từ bảng users
+   * (không phụ thuộc khoảng ngày lọc hay bộ lọc loại giao dịch).
+   */
+  async getSystemLiquiditySnapshot({ db = pool, snapshotAt = null } = {}) {
+    const feeWalletId = resolveOptionalUuidEnv("SYSTEM_FEE_WALLET_ID");
+    const postpaidWalletId = resolveOptionalUuidEnv("SYSTEM_POSTPAID_WALLET_ID");
+
+    const { rows } = await db.query(
+      `
+      SELECT
+        NOW() AS snapshot_at,
+        COUNT(*) FILTER (WHERE role = 'USER')::int AS user_wallet_count,
+        COALESCE(SUM(balance) FILTER (WHERE role = 'USER'), 0)::bigint AS user_balance,
+        COUNT(*) FILTER (WHERE role = 'MERCHANT')::int AS merchant_wallet_count,
+        COALESCE(SUM(balance) FILTER (WHERE role = 'MERCHANT'), 0)::bigint AS merchant_balance,
+        COUNT(*) FILTER (
+          WHERE role = 'SYSTEM'
+            AND (id = $1::uuid OR full_name = 'SYSTEM_FEE_WALLET')
+        )::int AS system_fee_wallet_count,
+        COALESCE(SUM(balance) FILTER (
+          WHERE role = 'SYSTEM'
+            AND (id = $1::uuid OR full_name = 'SYSTEM_FEE_WALLET')
+        ), 0)::bigint AS system_fee_balance,
+        COUNT(*) FILTER (
+          WHERE role = 'SYSTEM'
+            AND (id = $2::uuid OR full_name = 'SYSTEM_POSTPAID_WALLET')
+            AND NOT (id = $1::uuid OR full_name = 'SYSTEM_FEE_WALLET')
+        )::int AS system_postpaid_wallet_count,
+        COALESCE(SUM(balance) FILTER (
+          WHERE role = 'SYSTEM'
+            AND (id = $2::uuid OR full_name = 'SYSTEM_POSTPAID_WALLET')
+            AND NOT (id = $1::uuid OR full_name = 'SYSTEM_FEE_WALLET')
+        ), 0)::bigint AS system_postpaid_balance,
+        COUNT(*) FILTER (
+          WHERE role = 'SYSTEM'
+            AND NOT (id = $1::uuid OR full_name = 'SYSTEM_FEE_WALLET')
+            AND NOT (id = $2::uuid OR full_name = 'SYSTEM_POSTPAID_WALLET')
+        )::int AS system_other_wallet_count,
+        COALESCE(SUM(balance) FILTER (
+          WHERE role = 'SYSTEM'
+            AND NOT (id = $1::uuid OR full_name = 'SYSTEM_FEE_WALLET')
+            AND NOT (id = $2::uuid OR full_name = 'SYSTEM_POSTPAID_WALLET')
+        ), 0)::bigint AS system_other_balance,
+        COALESCE(SUM(balance), 0)::bigint AS total_system_balance
+      FROM public.users
+      `,
+      [feeWalletId, postpaidWalletId],
+    );
+
+    const row = rows[0] || {};
+    const userWalletCount = Number(row.user_wallet_count || 0);
+    const userBalance = Number(row.user_balance || 0);
+    const merchantWalletCount = Number(row.merchant_wallet_count || 0);
+    const merchantBalance = Number(row.merchant_balance || 0);
+    const customerWalletCount = userWalletCount + merchantWalletCount;
+    const customerFloatBalance = userBalance + merchantBalance;
+
+    const systemFeeWalletCount = Number(row.system_fee_wallet_count || 0);
+    const systemFeeBalance = Number(row.system_fee_balance || 0);
+    const systemPostpaidWalletCount = Number(row.system_postpaid_wallet_count || 0);
+    const systemPostpaidBalance = Number(row.system_postpaid_balance || 0);
+    const systemOtherWalletCount = Number(row.system_other_wallet_count || 0);
+    const systemOtherBalance = Number(row.system_other_balance || 0);
+    const systemWalletCount =
+      systemFeeWalletCount + systemPostpaidWalletCount + systemOtherWalletCount;
+    const systemTotalBalance =
+      systemFeeBalance + systemPostpaidBalance + systemOtherBalance;
+
+    const totalSystemBalance =
+      row.total_system_balance !== undefined && row.total_system_balance !== null
+        ? Number(row.total_system_balance)
+        : customerFloatBalance + systemTotalBalance;
+    const otherBalance =
+      totalSystemBalance - (customerFloatBalance + systemTotalBalance);
+    const totalWalletCount = customerWalletCount + systemWalletCount;
+
+    const resolvedSnapshotAt =
+      snapshotAt ||
+      (row.snapshot_at
+        ? new Date(row.snapshot_at).toISOString()
+        : new Date().toISOString());
+
+    return {
+      snapshot_at: resolvedSnapshotAt,
+      user_wallet_count: userWalletCount,
+      user_balance: userBalance,
+      merchant_wallet_count: merchantWalletCount,
+      merchant_balance: merchantBalance,
+      customer_wallet_count: customerWalletCount,
+      customer_float_balance: customerFloatBalance,
+      system_fee_wallet_count: systemFeeWalletCount,
+      system_fee_balance: systemFeeBalance,
+      system_postpaid_wallet_count: systemPostpaidWalletCount,
+      system_postpaid_balance: systemPostpaidBalance,
+      system_other_wallet_count: systemOtherWalletCount,
+      system_other_balance: systemOtherBalance,
+      system_wallet_count: systemWalletCount,
+      system_total_balance: systemTotalBalance,
+      other_balance: otherBalance,
+      total_wallet_count: totalWalletCount,
+      total_system_balance: totalSystemBalance,
+    };
   },
 };
 

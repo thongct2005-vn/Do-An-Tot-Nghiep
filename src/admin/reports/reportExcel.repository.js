@@ -225,6 +225,13 @@ const reportExcelRepository = {
         dashOpts,
       );
 
+      // 6. Snapshot số dư & thanh khoản hiện tại toàn hệ thống (đọc cùng giao dịch REPEATABLE READ)
+      const liquiditySnapshot =
+        await adminReportsRepository.getSystemLiquiditySnapshot({
+          db: client,
+          snapshotAt,
+        });
+
       await client.query("COMMIT");
 
       return {
@@ -233,6 +240,7 @@ const reportExcelRepository = {
         feePrevTotals: sumFeeRows(feePrevRows),
         cashflowCurrRows,
         cashflowPrevTotals: sumCashflowRows(cashflowPrevRows),
+        liquiditySnapshot,
         merchantsData,
         gatewayCurrRows,
         gatewayPrevTotals: sumGatewayRows(gatewayPrevRows),

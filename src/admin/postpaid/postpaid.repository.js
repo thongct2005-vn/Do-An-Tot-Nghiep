@@ -9,6 +9,7 @@ const { MIN_POSTPAID_CREDIT_LIMIT } = require("../../modules/postpaid/postpaidCo
 const { resolveSafePostpaidProofPath } = require("../../utils/files/imageStorage");
 const {
   AUDIT_ACTIONS,
+  buildPostpaidShortCodeLikePattern,
   mapWalletRow,
   mapUnlockRequestRow,
 } = require("./postpaid.helpers");
@@ -107,9 +108,18 @@ const adminPostpaidRepository = {
     if (search) {
       params.push(`%${search}%`);
       const p = `$${params.length}`;
-      conditions.push(
-        `(COALESCE(u.full_name, '') ILIKE ${p} OR COALESCE(u.phone, '') ILIKE ${p} OR COALESCE(u.email, '') ILIKE ${p} OR pw.user_id::text ILIKE ${p})`
-      );
+      const shortCodePattern = buildPostpaidShortCodeLikePattern(search);
+      const searchClauses = [
+        `COALESCE(u.full_name, '') ILIKE ${p}`,
+        `COALESCE(u.phone, '') ILIKE ${p}`,
+        `COALESCE(u.email, '') ILIKE ${p}`,
+        `pw.user_id::text ILIKE ${p}`,
+      ];
+      if (shortCodePattern) {
+        params.push(shortCodePattern);
+        searchClauses.push(`pw.user_id::text ILIKE $${params.length}`);
+      }
+      conditions.push(`(${searchClauses.join(" OR ")})`);
     }
 
     const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -257,9 +267,21 @@ const adminPostpaidRepository = {
     if (search) {
       params.push(`%${search}%`);
       const p = `$${params.length}`;
-      conditions.push(
-        `(COALESCE(pe.id, '') ILIKE ${p} OR COALESCE(u.full_name, '') ILIKE ${p} OR COALESCE(u.phone, '') ILIKE ${p} OR COALESCE(u.email, '') ILIKE ${p} OR COALESCE(pe.tx_id, '') ILIKE ${p} OR COALESCE(pe.note, '') ILIKE ${p})`
-      );
+      const shortCodePattern = buildPostpaidShortCodeLikePattern(search);
+      const searchClauses = [
+        `COALESCE(pe.id, '') ILIKE ${p}`,
+        `COALESCE(u.full_name, '') ILIKE ${p}`,
+        `COALESCE(u.phone, '') ILIKE ${p}`,
+        `COALESCE(u.email, '') ILIKE ${p}`,
+        `pe.user_id::text ILIKE ${p}`,
+        `COALESCE(pe.tx_id, '') ILIKE ${p}`,
+        `COALESCE(pe.note, '') ILIKE ${p}`,
+      ];
+      if (shortCodePattern) {
+        params.push(shortCodePattern);
+        searchClauses.push(`pe.user_id::text ILIKE $${params.length}`);
+      }
+      conditions.push(`(${searchClauses.join(" OR ")})`);
     }
 
     const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -546,9 +568,18 @@ const adminPostpaidRepository = {
     if (search) {
       params.push(`%${search}%`);
       const p = `$${params.length}`;
-      conditions.push(
-        `(COALESCE(u.full_name, '') ILIKE ${p} OR COALESCE(u.phone, '') ILIKE ${p} OR COALESCE(u.email, '') ILIKE ${p} OR r.user_id::text ILIKE ${p})`
-      );
+      const shortCodePattern = buildPostpaidShortCodeLikePattern(search);
+      const searchClauses = [
+        `COALESCE(u.full_name, '') ILIKE ${p}`,
+        `COALESCE(u.phone, '') ILIKE ${p}`,
+        `COALESCE(u.email, '') ILIKE ${p}`,
+        `r.user_id::text ILIKE ${p}`,
+      ];
+      if (shortCodePattern) {
+        params.push(shortCodePattern);
+        searchClauses.push(`r.user_id::text ILIKE $${params.length}`);
+      }
+      conditions.push(`(${searchClauses.join(" OR ")})`);
     }
 
     const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";

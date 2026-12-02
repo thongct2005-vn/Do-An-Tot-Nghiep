@@ -1,7 +1,7 @@
 // auth.controller.js: Controller xử lý HTTP xác thực, OTP đăng nhập/đăng ký và Google Authenticator cho App User.
 const { successResponse, runWithRiskFailure } = require("../../utils/common/http");
 const authService = require("./auth.service");
-const { clearFailure } = require("../../utils/security/risk");
+const { clearFailure, recordFailure } = require("../../utils/security/risk");
 const { buildBasicUserInfo } = require("../../utils/auth/authHelpers");
 
 const authController = {

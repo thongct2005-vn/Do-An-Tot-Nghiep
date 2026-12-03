@@ -1,9 +1,9 @@
 // bank.repository.js: Truy vấn danh sách ngân hàng, liên kết và số dư tài khoản ngân hàng của Merchant.
 const pool = require("../../../../config/database");
-const { createSharedBankRepository } = require("../../../bank/bank.helpers");
+const bankRepository = require("../../../bank/bank.repository");
 
 const merchantBankRepository = {
-  ...createSharedBankRepository(pool),
+  ...bankRepository,
 
   async getLinkedAccountBalance(userId, linkedBankAccountId) {
     const result = await pool.query(

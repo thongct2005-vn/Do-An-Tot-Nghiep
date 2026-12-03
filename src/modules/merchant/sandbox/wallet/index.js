@@ -53,13 +53,22 @@ module.exports = () => {
 
   controller.getWalletLimits = async (req, res, next) => {
     try {
-      const sandboxRule = await getTransactionPolicy("USER", "SANDBOX_TOPUP");
+      const [sandboxRule, qrRule] = await Promise.all([
+        getTransactionPolicy("USER", "SANDBOX_TOPUP"),
+        getTransactionPolicy("MERCHANT", "QR_PAYMENT"),
+      ]);
       return successResponse(res, 200, "Lấy hạn mức sandbox thành công", {
         SANDBOX_TOPUP: {
           min_amount: Number(sandboxRule.min),
-          max_amount: Number(sandboxRule.max),
+          max_amount: sandboxRule.max == null ? null : Number(sandboxRule.max),
           daily_limit:
             sandboxRule.dailyLimit == null ? null : Number(sandboxRule.dailyLimit),
+        },
+        QR_PAYMENT: {
+          min_amount: Number(qrRule.min),
+          max_amount: qrRule.max == null ? null : Number(qrRule.max),
+          daily_limit:
+            qrRule.dailyLimit == null ? null : Number(qrRule.dailyLimit),
         },
       });
     } catch (e) {

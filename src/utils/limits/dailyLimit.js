@@ -218,7 +218,7 @@ async function getTransactionLimitsSummary(db, { userId = null, role = "USER" } 
 
     result[transactionType] = {
       min_amount: Number(rule.min),
-      max_amount: Number(rule.max),
+      max_amount: rule.max == null ? null : Number(rule.max),
       daily_limit: dailyLimit,
       daily_used: dailyUsed,
       daily_remaining: dailyRemaining,

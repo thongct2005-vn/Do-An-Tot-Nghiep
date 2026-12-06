@@ -146,6 +146,10 @@ async function assertWalletCapacity(
     role: userRole,
   });
 
+  if (effectiveCapacity == null) {
+    return;
+  }
+
   const cur = Number(currentBalance) || 0;
   const add = Number(inboundAmount) || 0;
   if (cur + add > effectiveCapacity) {

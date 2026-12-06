@@ -86,10 +86,10 @@ async function fetchTransactionLimits({
       default_capacity: cap.defaultCapacity,
       max_capacity: cap.maxCapacity,
       effective_capacity: cap.effectiveCapacity,
-      remaining_capacity: Math.max(
-        0,
-        cap.effectiveCapacity - currentBalance,
-      ),
+      remaining_capacity:
+        cap.effectiveCapacity == null
+          ? null
+          : Math.max(0, cap.effectiveCapacity - currentBalance),
       is_custom: cap.isCustom,
     },
     limits: items,
@@ -127,14 +127,34 @@ async function updateUserTransactionLimit({
       userId,
       role: normalizedRole,
     });
+    const isEmptyCap =
+      maxAmount === null || maxAmount === undefined || maxAmount === "";
+    if (cap.defaultCapacity === null && isEmptyCap) {
+      await userRepository.deleteUserTransactionLimit({
+        userId,
+        transactionType: "WALLET_CAPACITY",
+      });
+      return fetchTransactionLimits({
+        userId,
+        role: normalizedRole,
+        userRepository,
+        includeSummary,
+        getSummaryFn,
+      });
+    }
     const capNum = parseAmount(maxAmount);
-    if (capNum < cap.minCapacity || capNum > cap.maxCapacity) {
+    if (
+      capNum < cap.minCapacity ||
+      (cap.maxCapacity !== null && capNum > cap.maxCapacity)
+    ) {
       throw httpError(
         400,
-        `Sức chứa ví phải từ ${formatVnd(cap.minCapacity)} đến ${formatVnd(cap.maxCapacity)}`,
+        cap.maxCapacity === null
+          ? `Sức chứa ví tối thiểu là ${formatVnd(cap.minCapacity)}`
+          : `Sức chứa ví phải từ ${formatVnd(cap.minCapacity)} đến ${formatVnd(cap.maxCapacity)}`,
       );
     }
-    if (capNum === cap.defaultCapacity) {
+    if (cap.defaultCapacity !== null && capNum === cap.defaultCapacity) {
       await userRepository.deleteUserTransactionLimit({
         userId,
         transactionType: "WALLET_CAPACITY",

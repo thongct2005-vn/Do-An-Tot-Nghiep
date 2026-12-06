@@ -53,7 +53,11 @@ const merchantTransactionController = {
 
       sendPushNotification(destinationUserId, {
         title: "Nhận tiền thành công",
-        body: `Bạn vừa nhận +${Number(result.amount).toLocaleString("vi-VN")}đ từ ${result.sourceUserName}\nNội dung: ${description}`,
+        body: transactionService.formatTransferReceiveNotificationBody({
+          amount: result.amount,
+          sourceUserName: result.sourceUserName,
+          description: result.description ?? description,
+        }),
         data: {
           type: "RECEIVE_MONEY",
           transactionId: result.transactionId,

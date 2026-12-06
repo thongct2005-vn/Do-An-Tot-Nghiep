@@ -20,6 +20,7 @@ const {
   apiRouter: payPageApiRoutes,
 } = require("../modules/paymentPage/paymentPage.routes");
 const kycRoutes = require("../modules/kyc/kyc.routes");
+const aiSupportRoutes = require("../modules/aiSupport/aiSupport.routes");
 const merchantAuthRoutes = require("../modules/merchant/production/auth/auth.routes");
 const createMerchantDashboardRoutes = require("../modules/merchant/shared/dashboard");
 const createMerchantPaymentRequestRoutes = require("../modules/merchant/shared/paymentRequest");
@@ -58,6 +59,7 @@ router.use("/payment", paymentRequestRoutes);
 router.use("/pay", payPageApiRoutes);
 router.use("/bank", bankRoutes);
 router.use("/kyc", kycRoutes);
+router.use("/ai-support", aiSupportRoutes);
 
 //ADMIN ROUTES
 router.use("/admin/dashboard", adminDashboardRoutes);

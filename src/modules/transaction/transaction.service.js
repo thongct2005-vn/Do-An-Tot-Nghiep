@@ -426,6 +426,13 @@ const TransactionService = {
     };
   },
 
+  // Nội dung push thông báo nhận tiền chuyển khoản (chỉ nối dòng Nội dung khi người gửi có nhập lời nhắn)
+  formatTransferReceiveNotificationBody({ amount, sourceUserName, description }) {
+    const baseText = `Bạn vừa nhận +${Number(amount).toLocaleString("vi-VN")}đ từ ${sourceUserName}`;
+    const note = typeof description === "string" ? description.trim() : "";
+    return note ? `${baseText}\nNội dung: ${note}` : baseText;
+  },
+
   // Nội dung push thông báo nhận tiền (ghi rõ thực nhận và phí merchant nếu có)
   formatReceiveNotificationBody(result) {
     const netAmount = Number(result.netAmount ?? result.amount);

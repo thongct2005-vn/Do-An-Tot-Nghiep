@@ -215,8 +215,9 @@ async function getEffectiveTransactionLimit(
 
 /**
  * Lấy sức chứa tối đa hiệu lực của ví cho user/merchant:
- * Mặc định lấy `default_capacity` từ `WALLET_CAPACITY_CONFIG`,
- * nếu user đã cấu hình `WALLET_CAPACITY` trong `user_transaction_limits` thì áp dụng trong khoảng `[min_capacity, max_capacity]`.
+ * Mặc định lấy `default_capacity` từ `WALLET_CAPACITY_CONFIG` (null = không giới hạn),
+ * nếu user đã cấu hình `WALLET_CAPACITY` trong `user_transaction_limits` thì áp dụng từ `min_capacity`
+ * (và không vượt `max_capacity` nếu `max_capacity !== null`).
  */
 async function getEffectiveWalletCapacity(
   db,
@@ -231,16 +232,24 @@ async function getEffectiveWalletCapacity(
   }
 
   const minCapacity = Number(entry.min_capacity);
-  const defaultCapacity = Number(entry.default_capacity);
-  const maxCapacity = Number(entry.max_capacity);
+  const defaultCapacity =
+    entry.default_capacity === null || entry.default_capacity === undefined
+      ? null
+      : Number(entry.default_capacity);
+  const maxCapacity =
+    entry.max_capacity === null || entry.max_capacity === undefined
+      ? null
+      : Number(entry.max_capacity);
 
   if (
     !Number.isFinite(minCapacity) ||
-    !Number.isFinite(defaultCapacity) ||
-    !Number.isFinite(maxCapacity) ||
     minCapacity <= 0 ||
-    defaultCapacity < minCapacity ||
-    maxCapacity < defaultCapacity
+    (defaultCapacity !== null &&
+      (!Number.isFinite(defaultCapacity) || defaultCapacity < minCapacity)) ||
+    (maxCapacity !== null &&
+      (!Number.isFinite(maxCapacity) ||
+        maxCapacity < minCapacity ||
+        (defaultCapacity !== null && maxCapacity < defaultCapacity)))
   ) {
     throw httpError(500, "Cấu hình sức chứa ví trong hệ thống không hợp lệ");
   }
@@ -254,10 +263,9 @@ async function getEffectiveWalletCapacity(
   if (custom?.max_amount != null) {
     const customCap = Number(custom.max_amount);
     if (Number.isFinite(customCap) && customCap > 0) {
-      effectiveCapacity = Math.min(
-        maxCapacity,
-        Math.max(minCapacity, customCap),
-      );
+      const floored = Math.max(minCapacity, customCap);
+      effectiveCapacity =
+        maxCapacity === null ? floored : Math.min(maxCapacity, floored);
       isCustom = effectiveCapacity !== defaultCapacity;
     }
   }

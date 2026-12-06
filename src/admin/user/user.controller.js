@@ -8,6 +8,7 @@ const {
 const adminUserService = require("./user.service");
 const socketUtil = require("../../utils/notifications/socket");
 const firebaseNotification = require("../../utils/notifications/firebaseNotification");
+const transactionService = require("../../modules/transaction/transaction.service");
 const { resolveRequestBase, sendKycImageFile } = require("../../utils/files/imageStorage");
 
 const adminUserController = {
@@ -265,7 +266,11 @@ const adminUserController = {
               ctx.destinationUserId,
               {
                 title: "Nhận tiền thành công",
-                body: `Bạn vừa nhận +${Number(ctx.amount).toLocaleString("vi-VN")}đ từ ${ctx.sourceUserName}\nNội dung: ${ctx.description || ""}`,
+                body: transactionService.formatTransferReceiveNotificationBody({
+                  amount: ctx.amount,
+                  sourceUserName: ctx.sourceUserName,
+                  description: ctx.description,
+                }),
                 data: {
                   type: "RECEIVE_MONEY",
                   transactionId: ctx.transactionId,

@@ -316,6 +316,17 @@ const exportLimiters = {
 };
 
 /* ============================================================
+ * MODULE 8: AI Chat Hỗ trợ
+ * ============================================================ */
+const aiSupportLimiters = {
+  aiChatLimiter: createLimiter({
+    windowMs: MINUTE,
+    limit: 20,
+    keyGenerator: byUser,
+  }),
+};
+
+/* ============================================================
  * Export phẳng: tên cũ giữ nguyên nên code nơi khác không phải sửa
  * ============================================================ */
 module.exports = {
@@ -325,4 +336,5 @@ module.exports = {
   ...transactionLimiters,
   ...contactLimiters,
   ...exportLimiters,
+  ...aiSupportLimiters,
 };

@@ -50,7 +50,11 @@ const transactionController = {
 
       sendPushNotification(destinationUserId, {
         title: "Nhận tiền thành công",
-        body: `Bạn vừa nhận +${Number(result.amount).toLocaleString("vi-VN")}đ từ ${result.sourceUserName}\nNội dung: ${description}`,
+        body: transactionService.formatTransferReceiveNotificationBody({
+          amount: result.amount,
+          sourceUserName: result.sourceUserName,
+          description: result.description ?? description,
+        }),
         data: {
           type: "RECEIVE_MONEY",
           transactionId: result.transactionId,
@@ -213,7 +217,11 @@ const transactionController = {
       sendPushNotification(result.destinationId, {
         title: "Nhận tiền thành công",
         body: isTransferQr
-          ? `Bạn vừa nhận +${Number(result.amount).toLocaleString("vi-VN")}đ từ ${result.sourceUserName}${result.description ? `\nNội dung: ${result.description}` : ""}`
+          ? transactionService.formatTransferReceiveNotificationBody({
+              amount: result.amount,
+              sourceUserName: result.sourceUserName,
+              description: result.description,
+            })
           : transactionService.formatReceiveNotificationBody(result),
         data: {
           type: "RECEIVE_MONEY",

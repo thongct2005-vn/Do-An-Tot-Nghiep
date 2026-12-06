@@ -54,22 +54,25 @@ async function fetchTransactionLimits({
       transactionType,
     });
     const dailyUsed = await getDailyUsed(pool, userId, transactionType);
+    const sysMax =
+      rule.system.max == null ? null : Number(rule.system.max);
+    const sysDaily =
+      rule.system.dailyLimit == null
+        ? sysMax
+        : Number(rule.system.dailyLimit);
+    const effectiveMax = rule.max == null ? null : Number(rule.max);
     const effectiveDaily =
-      rule.dailyLimit == null ? null : Number(rule.dailyLimit);
+      rule.dailyLimit == null ? sysDaily : Number(rule.dailyLimit);
     const dailyRemaining =
       effectiveDaily == null ? null : Math.max(0, effectiveDaily - dailyUsed);
 
     items.push({
       transaction_type: transactionType,
       min_amount: Number(rule.system.min),
-      system_max_amount: Number(rule.system.max),
-      system_daily_limit:
-        rule.system.dailyLimit == null
-          ? Number(rule.system.max)
-          : Number(rule.system.dailyLimit),
-      max_amount: Number(rule.max),
-      daily_limit:
-        effectiveDaily == null ? Number(rule.system.max) : effectiveDaily,
+      system_max_amount: sysMax,
+      system_daily_limit: sysDaily,
+      max_amount: effectiveMax,
+      daily_limit: effectiveDaily,
       is_custom: Boolean(rule.custom),
       daily_used: dailyUsed,
       daily_remaining: dailyRemaining,
@@ -160,22 +163,42 @@ async function updateUserTransactionLimit({
 
   const sys = await getTransactionPolicy(normalizedRole, type, pool);
   const sysMin = Number(sys.min);
-  const sysMax = Number(sys.max);
-  const sysDaily = sys.dailyLimit == null ? sysMax : Number(sys.dailyLimit);
+  const sysMax = sys.max == null ? null : Number(sys.max);
+  const sysDaily =
+    sys.dailyLimit == null ? sysMax : Number(sys.dailyLimit);
+
+  const isEmpty = (v) => v === null || v === undefined || v === "";
+  if (sysMax === null && sysDaily === null && isEmpty(maxAmount) && isEmpty(dailyLimit)) {
+    await userRepository.deleteUserTransactionLimit({
+      userId,
+      transactionType: type,
+    });
+    return fetchTransactionLimits({
+      userId,
+      role: normalizedRole,
+      userRepository,
+      includeSummary,
+      getSummaryFn,
+    });
+  }
 
   const maxNum = parseAmount(maxAmount);
   const dailyNum = parseAmount(dailyLimit);
 
-  if (maxNum < sysMin || maxNum > sysMax) {
+  if (maxNum < sysMin || (sysMax !== null && maxNum > sysMax)) {
     throw httpError(
       400,
-      `Hạn mức mỗi lần phải từ ${formatVnd(sysMin)} đến ${formatVnd(sysMax)}`,
+      sysMax === null
+        ? `Hạn mức mỗi lần tối thiểu là ${formatVnd(sysMin)}`
+        : `Hạn mức mỗi lần phải từ ${formatVnd(sysMin)} đến ${formatVnd(sysMax)}`,
     );
   }
-  if (dailyNum < sysMin || dailyNum > sysDaily) {
+  if (dailyNum < sysMin || (sysDaily !== null && dailyNum > sysDaily)) {
     throw httpError(
       400,
-      `Hạn mức mỗi ngày phải từ ${formatVnd(sysMin)} đến ${formatVnd(sysDaily)}`,
+      sysDaily === null
+        ? `Hạn mức mỗi ngày tối thiểu là ${formatVnd(sysMin)}`
+        : `Hạn mức mỗi ngày phải từ ${formatVnd(sysMin)} đến ${formatVnd(sysDaily)}`,
     );
   }
   if (maxNum > dailyNum) {
@@ -185,7 +208,12 @@ async function updateUserTransactionLimit({
     );
   }
 
-  if (maxNum === sysMax && dailyNum === sysDaily) {
+  if (
+    sysMax !== null &&
+    sysDaily !== null &&
+    maxNum === sysMax &&
+    dailyNum === sysDaily
+  ) {
     await userRepository.deleteUserTransactionLimit({
       userId,
       transactionType: type,

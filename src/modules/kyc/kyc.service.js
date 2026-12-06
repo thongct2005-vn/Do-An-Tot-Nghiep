@@ -10,7 +10,6 @@ const {
 
 const kycService = {
   analyzeDocuments,
-
   async checkUserKYC(userId) {
     if (!userId) {
       throw httpError(400, "Thiếu thông tin để xác thực danh tính");

@@ -26,6 +26,9 @@ function formatVnd(n) {
 
 // Lời nhắn dùng cho giao dịch
 function amountRangeMessage(label, { min, max }) {
+  if (max == null) {
+    return `Số tiền ${label} tối thiểu là ${formatVnd(min)}`;
+  }
   return `Số tiền ${label} phải từ ${formatVnd(min)} và tối đa là ${formatVnd(max)}`;
 }
 
@@ -33,7 +36,9 @@ function amountRangeMessage(label, { min, max }) {
 function parseAmountInRange(raw, rule, label) {
   const message = amountRangeMessage(label, rule);
   const value = parseAmount(raw, message);
-  if (value < rule.min || value > rule.max) throw httpError(400, message);
+  if (value < rule.min || (rule.max != null && value > rule.max)) {
+    throw httpError(400, message);
+  }
   return value;
 }
 

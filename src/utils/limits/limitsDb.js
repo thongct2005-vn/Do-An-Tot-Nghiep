@@ -136,7 +136,10 @@ async function getTransactionPolicy(role, transactionType, db = pool) {
   }
 
   const min = Number(rawPolicy.min_amount);
-  const max = Number(rawPolicy.max_amount);
+  const max =
+    rawPolicy.max_amount === null || rawPolicy.max_amount === undefined
+      ? null
+      : Number(rawPolicy.max_amount);
   const dailyLimit =
     rawPolicy.daily_limit === null || rawPolicy.daily_limit === undefined
       ? null
@@ -144,9 +147,8 @@ async function getTransactionPolicy(role, transactionType, db = pool) {
 
   if (
     !Number.isSafeInteger(min) ||
-    !Number.isSafeInteger(max) ||
     min <= 0 ||
-    max < min ||
+    (max !== null && (!Number.isSafeInteger(max) || max < min)) ||
     (dailyLimit !== null && (!Number.isSafeInteger(dailyLimit) || dailyLimit <= 0))
   ) {
     throw httpError(
@@ -188,10 +190,11 @@ async function getEffectiveTransactionLimit(
   const sys = await getTransactionPolicy(role, t, queryDb);
   const custom = userId ? await getUserCustomLimit(queryDb, userId, t) : null;
 
-  const max =
-    custom?.max_amount != null
-      ? Math.min(sys.max, Number(custom.max_amount))
-      : sys.max;
+  let max = sys.max;
+  if (custom?.max_amount != null) {
+    const customMax = Number(custom.max_amount);
+    max = sys.max == null ? customMax : Math.min(sys.max, customMax);
+  }
 
   let dailyLimit = sys.dailyLimit;
   if (custom?.daily_limit != null) {

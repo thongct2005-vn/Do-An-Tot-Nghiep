@@ -14,6 +14,7 @@ const {
   isValidPhonesHash,
 } = require("../../utils/common/validators");
 const { getPositiveIntConfig } = require("../../utils/limits/limitsDb");
+const { getTransactionLimitsSummary } = require("../../utils/limits/dailyLimit");
 const {
   fetchTransactionLimits,
   updateUserTransactionLimit,
@@ -244,7 +245,8 @@ const userService = {
       userId,
       role: "USER",
       userRepository,
-      includeSummary: false,
+      includeSummary: true,
+      getSummaryFn: getTransactionLimitsSummary,
     });
   },
 
@@ -262,7 +264,8 @@ const userService = {
       role: "USER",
       userRepository,
       validateActiveRole: true,
-      includeSummary: false,
+      includeSummary: true,
+      getSummaryFn: getTransactionLimitsSummary,
     });
   },
 
@@ -273,7 +276,8 @@ const userService = {
       role: "USER",
       userRepository,
       validateActiveRole: true,
-      includeSummary: false,
+      includeSummary: true,
+      getSummaryFn: getTransactionLimitsSummary,
     });
   },
 

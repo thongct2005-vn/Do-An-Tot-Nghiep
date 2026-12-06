@@ -13,9 +13,9 @@ const SYSTEM_CONFIG_UPDATED_ACTION = "SYSTEM_CONFIG_UPDATED";
 const SAMPLE_OVERDUE_AMOUNT_VND = 1000000;
 
 const POSTPAID_CONFIG_METADATA = Object.freeze({
-  label: "Cấu hình Ví trả sau (BNPL)",
+  label: "Cấu hình Ví trả sau",
   effective_scope:
-    "Áp dụng cho lượt mở ví trả sau mới và các lượt chạy job chốt sao kê / tính phí sắp tới; không hồi tố các sao kê đã chốt.",
+    "Áp dụng cho lượt mở Ví trả sau mới và các kỳ chốt sao kê / tính phí tự động sắp tới; không hồi tố các sao kê đã chốt.",
 });
 
 function extractConfigPayload(rawBody) {
@@ -57,7 +57,7 @@ function buildPostpaidConfigImpact(oldConfig, proposedConfig, stats, vnNow = get
   const warnings = [];
   if (!proposedConfig.enabled) {
     warnings.push(
-      "Ví trả sau sẽ ở trạng thái TẮT (enabled = false): người dùng không thể kích hoạt ví mới hoặc thanh toán bằng Ví trả sau, nhưng vẫn trả nợ bình thường.",
+      "Ví trả sau sẽ chuyển sang trạng thái tạm tắt: người dùng không thể kích hoạt ví mới hoặc thanh toán bằng Ví trả sau, nhưng vẫn có thể thanh toán dư nợ hiện tại bình thường.",
     );
   }
   if (oldConfig && proposedConfig.billing_day !== oldConfig.billing_day) {
@@ -67,22 +67,22 @@ function buildPostpaidConfigImpact(oldConfig, proposedConfig, stats, vnNow = get
     );
     if (vnNow.day >= earliestDay) {
       warnings.push(
-        `Hôm nay là ngày ${vnNow.day}/${vnNow.month}/${vnNow.year} (giờ VN) và đã qua/đang tại mốc ngày ${earliestDay}. Thay đổi billing_day từ ${oldConfig.billing_day} sang ${proposedConfig.billing_day} chỉ áp dụng cho các lượt chạy job chu kỳ tiếp theo, không hồi tố sao kê đã chốt.`,
+        `Hôm nay là ngày ${vnNow.day}/${vnNow.month}/${vnNow.year} (giờ Việt Nam) và đã qua hoặc đang ở mốc ngày ${earliestDay}. Thay đổi ngày chốt sao kê từ ngày ${oldConfig.billing_day} sang ngày ${proposedConfig.billing_day} chỉ áp dụng cho các kỳ chốt sao kê tiếp theo, không hồi tố các sao kê đã chốt.`,
       );
     } else {
       warnings.push(
-        `billing_day mới (${proposedConfig.billing_day}) sẽ áp dụng cho kỳ chốt sao kê ${vnNow.cycleMonth} nếu chạy từ ngày ${proposedConfig.billing_day} trở đi.`,
+        `Ngày chốt sao kê mới (ngày ${proposedConfig.billing_day}) sẽ áp dụng cho kỳ sao kê ${vnNow.cycleMonth} kể từ ngày ${proposedConfig.billing_day} trở đi.`,
       );
     }
   }
   if (proposedConfig.due_day <= proposedConfig.billing_day) {
     warnings.push(
-      `due_day (${proposedConfig.due_day}) <= billing_day (${proposedConfig.billing_day}): ngày đến hạn thanh toán được tính vào ngày ${proposedConfig.due_day} của tháng kế tiếp sau kỳ chốt sao kê.`,
+      `Ngày đến hạn thanh toán (ngày ${proposedConfig.due_day}) nhỏ hơn hoặc bằng ngày chốt sao kê (ngày ${proposedConfig.billing_day}): hạn thanh toán sẽ được tính vào ngày ${proposedConfig.due_day} của tháng kế tiếp sau kỳ chốt sao kê.`,
     );
   }
   if (proposedConfig.min_account_days === 0) {
     warnings.push(
-      "min_account_days = 0 sẽ được runtime kẹp tối thiểu 1 ngày khi xét điều kiện mở Ví trả sau.",
+      "Tuổi tài khoản tối thiểu đặt bằng 0 sẽ được hệ thống tự động áp mức tối thiểu 1 ngày khi xét điều kiện mở Ví trả sau.",
     );
   }
 

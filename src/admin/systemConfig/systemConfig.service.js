@@ -62,7 +62,7 @@ const adminSystemConfigService = {
     if (!row) {
       throw httpError(
         404,
-        `Không tìm thấy cấu hình '${validKey}' trong hệ thống`,
+        "Không tìm thấy cấu hình Ví trả sau trong hệ thống",
       );
     }
     return formatConfigRow(row);
@@ -82,7 +82,7 @@ const adminSystemConfigService = {
     if (!existing) {
       throw httpError(
         404,
-        `Không tìm thấy cấu hình '${validKey}' trong hệ thống`,
+        "Không tìm thấy cấu hình Ví trả sau trong hệ thống",
       );
     }
 

@@ -84,35 +84,40 @@ function parseIntField(
   }
   if (parsed < min || parsed > max) {
     if (max === Number.MAX_SAFE_INTEGER) {
-      throw httpError(statusCode, `${fieldLabel} phải >= ${min}`);
+      throw httpError(statusCode, `${fieldLabel} phải lớn hơn hoặc bằng ${min}`);
     }
     throw httpError(
       statusCode,
-      `${fieldLabel} phải nằm trong khoảng ${min}..${max}`
+      `${fieldLabel} phải nằm trong khoảng từ ${min} đến ${max}`
     );
   }
   return parsed;
 }
 
+function formatPostpaidFieldLabel(field) {
+  const rawLabel = POSTPAID_CONFIG_FIELD_LABELS[field] || field;
+  return rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
+}
+
 function validateAndNormalizePostpaidConfig(raw) {
   if (!isPlainObject(raw)) {
-    throw httpError(400, "POSTPAID_CONFIG phải là đối tượng JSON hợp lệ");
+    throw httpError(400, "Cấu hình Ví trả sau không đúng định dạng dữ liệu hợp lệ");
   }
-  assertExactKeys(raw, POSTPAID_CONFIG_FIELDS, "POSTPAID_CONFIG", 400);
+  assertExactKeys(raw, POSTPAID_CONFIG_FIELDS, "Cấu hình Ví trả sau", 400);
 
   if (typeof raw.enabled !== "boolean") {
     throw httpError(
       400,
-      "POSTPAID_CONFIG.enabled phải là kiểu boolean (true/false)"
+      "Trạng thái kích hoạt Ví trả sau phải là giá trị bật hoặc tắt hợp lệ"
     );
   }
 
   const parsePostpaidInt = (field, opts = {}) =>
-    parseIntField(
-      raw[field],
-      `POSTPAID_CONFIG.${field} (${POSTPAID_CONFIG_FIELD_LABELS[field] || field})`,
-      { min: 0, statusCode: 400, ...opts }
-    );
+    parseIntField(raw[field], formatPostpaidFieldLabel(field), {
+      min: 0,
+      statusCode: 400,
+      ...opts,
+    });
 
   const tier1 = parsePostpaidInt("late_fee_tier1_bps", { min: 0, max: 10000 });
   const tier2 = parsePostpaidInt("late_fee_tier2_bps", { min: 0, max: 10000 });
@@ -121,7 +126,7 @@ function validateAndNormalizePostpaidConfig(raw) {
   if (tier1 > tier2 || tier2 > tier3 || tier3 > tier4) {
     throw httpError(
       400,
-      "Tỷ lệ phí trễ hạn các bậc phải tăng dần không giảm (Bậc 1 <= Bậc 2 <= Bậc 3 <= Bậc 4)"
+      "Tỷ lệ phí trễ hạn các bậc phải tăng dần theo thứ tự từ Bậc 1 đến Bậc 4"
     );
   }
 

@@ -128,6 +128,7 @@ const adminPostpaidRepository = {
       credit_limit: "pw.credit_limit",
       due_date: "COALESCE(pw.overdue_cycle_due_date, pw.due_date)",
       updated_at: "pw.updated_at",
+      activated_at: "pw.activated_at",
     };
     const sortExpr = sortExprMap[sortBy] || "pw.updated_at";
     const orderSql = `${sortExpr} ${sortDir} NULLS LAST, pw.user_id ASC`;

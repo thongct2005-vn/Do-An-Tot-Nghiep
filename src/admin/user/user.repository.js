@@ -396,7 +396,14 @@ const adminUserRepository = {
     }
   },
 
-  async getUsers({ search, status, limit = 10, offset = 0 }) {
+  async getUsers({
+    search,
+    status,
+    sortBy = "created_at",
+    sortDir = "DESC",
+    limit = 10,
+    offset = 0,
+  }) {
     const conditions = ["u.role = 'USER'"];
     const params = [];
 
@@ -413,6 +420,13 @@ const adminUserRepository = {
     }
 
     const whereClause = conditions.join(" AND ");
+    const safeDir =
+      String(sortDir || "DESC").trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
+    const orderByMap = {
+      created_at: `u.created_at ${safeDir}, u.id ${safeDir}`,
+    };
+    const orderByClause =
+      orderByMap[sortBy] || `u.created_at ${safeDir}, u.id ${safeDir}`;
 
     const countResult = await pool.query(
       `
@@ -444,7 +458,7 @@ const adminUserRepository = {
           u.updated_at
         FROM users u
         WHERE ${whereClause}
-        ORDER BY u.created_at DESC, u.id DESC
+        ORDER BY ${orderByClause}
         LIMIT $${limitIndex} OFFSET $${offsetIndex}
       )
       SELECT 
@@ -475,7 +489,7 @@ const adminUserRepository = {
         ORDER BY lba.is_default DESC, lba.created_at DESC
         LIMIT 1
       ) lba_bank ON true
-      ORDER BY u.created_at DESC, u.id DESC
+      ORDER BY ${orderByClause}
       `,
       queryParams
     );

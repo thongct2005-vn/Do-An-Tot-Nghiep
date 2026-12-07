@@ -166,7 +166,7 @@ function resolveAdminDateRange(startDateParam, endDateParam, options = {}) {
  * Sinh danh sách đầy đủ các mốc thời gian (buckets) liên tục cho khoảng ngày đã chọn
  * để phục vụ zero-fill (mốc không có dữ liệu vẫn trả 0).
  *
- * @param {{ startDate: string, endDate: string, groupBy: "hour" | "day" | "week" | "month" }} range
+ * @param {{ startDate: string, endDate: string, groupBy: "hour" | "day" | "week" | "month" | "quarter" }} range
  * @returns {Array<{ key: string, label: string, start_date: string, end_date: string }>}
  */
 function generateTimeBuckets(range) {
@@ -214,6 +214,43 @@ function generateTimeBuckets(range) {
       });
       weekMonday = addDaysToDateStr(weekMonday, 7);
     }
+    return buckets;
+  }
+
+  if (groupBy === "quarter") {
+    let [currYear, currMonth] = startDate.slice(0, 7).split("-").map(Number);
+    let currQuarter = Math.floor((currMonth - 1) / 3) + 1;
+    const [endYear, endMonth] = endDate.slice(0, 7).split("-").map(Number);
+    const endQuarter = Math.floor((endMonth - 1) / 3) + 1;
+
+    while (
+      currYear < endYear ||
+      (currYear === endYear && currQuarter <= endQuarter)
+    ) {
+      const qStartMonth = (currQuarter - 1) * 3 + 1;
+      const qEndMonth = currQuarter * 3;
+      const qStartMonthStr = String(qStartMonth).padStart(2, "0");
+      const qEndMonthStr = String(qEndMonth).padStart(2, "0");
+      const lastDayNum = new Date(
+        Date.UTC(currYear, qEndMonth, 0),
+      ).getUTCDate();
+      const firstOfQuarter = `${currYear}-${qStartMonthStr}-01`;
+      const lastOfQuarter = `${currYear}-${qEndMonthStr}-${String(lastDayNum).padStart(2, "0")}`;
+
+      buckets.push({
+        key: `${currYear}-Q${currQuarter}`,
+        label: `Q${currQuarter}/${currYear}`,
+        start_date: firstOfQuarter < startDate ? startDate : firstOfQuarter,
+        end_date: lastOfQuarter > endDate ? endDate : lastOfQuarter,
+      });
+
+      currQuarter += 1;
+      if (currQuarter > 4) {
+        currQuarter = 1;
+        currYear += 1;
+      }
+    }
+
     return buckets;
   }
 

@@ -59,6 +59,8 @@ const adminMerchantsController = {
         period,
         start_date,
         end_date,
+        sort_by,
+        sort_dir,
       } = req.query;
 
       const result = await adminMerchantsService.getMerchants({
@@ -72,6 +74,8 @@ const adminMerchantsController = {
         period,
         start_date,
         end_date,
+        sort_by,
+        sort_dir,
       });
 
       return successResponse(

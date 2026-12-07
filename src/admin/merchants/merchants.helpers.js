@@ -53,6 +53,8 @@ const API_STATUS_EXPR = `
   END
 `;
 
+const MERCHANT_CODE_SORT_EXPR = `UPPER(RIGHT(REPLACE(u.id::TEXT, '-', ''), 5))`;
+
 function buildMerchantFilterClause({
   search,
   tab,
@@ -123,7 +125,7 @@ function buildMerchantFilterClause({
         OR COALESCE(u.email, '') ILIKE $${idx}
         OR COALESCE(k.tax_code, '') ILIKE $${idx}
         OR u.id::TEXT ILIKE $${idx}
-        OR ('MER-' || UPPER(RIGHT(REPLACE(u.id::TEXT, '-', ''), 5))) ILIKE $${idx}
+        OR ('MER-' || ${MERCHANT_CODE_SORT_EXPR}) ILIKE $${idx}
       )`,
     );
   }
@@ -182,6 +184,7 @@ module.exports = {
   PENDING_EXPR,
   OPERATIONAL_STATUS_EXPR,
   API_STATUS_EXPR,
+  MERCHANT_CODE_SORT_EXPR,
   buildMerchantFilterClause,
   CREDENTIAL_AUDIT_ACTIONS,
   formatMerchantCode,

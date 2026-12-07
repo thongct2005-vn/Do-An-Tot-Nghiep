@@ -40,6 +40,7 @@ const {
   MIN_BANK_OP_AMOUNT,
   MAX_BANK_OP_AMOUNT,
   UUID_REGEX,
+  parseUserSortParams,
   sanitizeP2PResponseData,
 } = require("./user.helpers");
 
@@ -159,15 +160,18 @@ const adminUserService = {
     };
   },
 
-  async getUsers({ page = 1, limit = 10, search, status }) {
+  async getUsers({ page = 1, limit = 10, search, status, sort_by, sort_dir }) {
     const { pageNum, limitNum, offset } = parseAdminPagination(page, limit, {
       defaultLimit: 10,
       maxLimit: 100,
     });
+    const { sortBy, sortDir } = parseUserSortParams({ sort_by, sort_dir });
 
     const { total, items } = await adminUserRepository.getUsers({
       search,
       status,
+      sortBy,
+      sortDir,
       limit: limitNum,
       offset,
     });
@@ -761,7 +765,7 @@ const adminUserService = {
       if (admin.is_locked) {
         throw httpError(
           403,
-          "Tài khoản Quản trị viên đang bị tạm khóa do nhập sai mật khẩu nhiều lần"
+          "Chức năng giao dịch tài chính đang bị tạm khóa do nhập sai mật khẩu xác nhận nhiều lần"
         );
       }
       await adminUserRepository.resetAdminFailedLogin(adminId);
@@ -781,14 +785,18 @@ const adminUserService = {
       const attempts = Number(
         row?.failed_login_attempts ?? MAX_ADMIN_AUTH_ATTEMPTS
       );
+      const remainingAttempts = Math.max(MAX_ADMIN_AUTH_ATTEMPTS - attempts, 0);
       const isLocked = attempts >= MAX_ADMIN_AUTH_ATTEMPTS;
       const err = httpError(
         isLocked ? 403 : 401,
         isLocked
-          ? "Tài khoản Quản trị viên bị tạm khóa do nhập sai mật khẩu quá số lần quy định"
-          : "Mật khẩu xác nhận của Quản trị viên không chính xác"
+          ? `Bạn đã nhập sai mật khẩu xác nhận ${MAX_ADMIN_AUTH_ATTEMPTS} lần. Chức năng giao dịch tài chính bị tạm khóa ${ADMIN_LOCK_MINUTES} phút`
+          : `Mật khẩu xác nhận của Quản trị viên không chính xác. Bạn còn ${remainingAttempts} lần thử`
       );
-      err.remainingAttempts = Math.max(MAX_ADMIN_AUTH_ATTEMPTS - attempts, 0);
+      if (!isLocked) {
+        err.errorCode = "INVALID_ADMIN_PASSWORD";
+      }
+      err.remainingAttempts = remainingAttempts;
       throw err;
     }
 

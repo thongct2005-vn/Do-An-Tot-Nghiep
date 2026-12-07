@@ -25,12 +25,17 @@ const errorResponse = (
   statusCode = 500,
   message = "Đã có lỗi xảy ra!",
   error = null,
+  errorCode = null,
 ) => {
   const result = {
     status: "error",
     code: statusCode,
     message: message,
   };
+
+  if (errorCode) {
+    result.error_code = errorCode;
+  }
 
   if (error) {
     result.error = error;

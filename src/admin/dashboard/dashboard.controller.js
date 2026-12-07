@@ -23,10 +23,11 @@ const adminDashboardController = {
 
   async getCashflow(req, res, next) {
     try {
-      const { start_date, end_date } = req.query;
+      const { start_date, end_date, group_by } = req.query;
       const result = await adminDashboardService.getCashflow({
         start_date,
         end_date,
+        group_by,
       });
       return successResponse(
         res,
@@ -41,10 +42,11 @@ const adminDashboardController = {
 
   async getTransactionVolume(req, res, next) {
     try {
-      const { start_date, end_date } = req.query;
+      const { start_date, end_date, group_by } = req.query;
       const result = await adminDashboardService.getTransactionVolume({
         start_date,
         end_date,
+        group_by,
       });
       return successResponse(
         res,

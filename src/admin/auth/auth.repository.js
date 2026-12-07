@@ -1,15 +1,10 @@
-// auth.repository.js: Truy vấn thông tin đăng nhập, khóa thất bại và quản lý phiên refresh token của Admin.
+// auth.repository.js: Truy vấn thông tin đăng nhập và quản lý phiên refresh token của Admin.
 const pool = require("../../config/database");
 const {
-  createLoginLockoutMethods,
   createRefreshTokenMethods,
 } = require("../../utils/auth/authRepositoryBase");
 
 const adminAuthRepository = {
-  ...createLoginLockoutMethods({
-    db: pool,
-    identifierCol: "email",
-  }),
   ...createRefreshTokenMethods({
     db: pool,
     hashRefresh: false,
@@ -18,8 +13,7 @@ const adminAuthRepository = {
 
   async findAdminByEmail(email) {
     const result = await pool.query(
-      `SELECT u.id, u.phone, u.full_name, u.email, u.password_hash, u.status, u.failed_login_attempts,
-              u.locked_until, (u.locked_until > NOW()) AS is_locked, u.balance, u.role
+      `SELECT u.id, u.full_name, u.email, u.password_hash, u.status, u.role
          FROM users u
         WHERE u.email = $1`,
       [email],

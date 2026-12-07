@@ -15,8 +15,20 @@ const {
   PENDING_EXPR,
   OPERATIONAL_STATUS_EXPR,
   API_STATUS_EXPR,
+  MERCHANT_CODE_SORT_EXPR,
   buildMerchantFilterClause,
 } = require("./merchants.helpers");
+
+function resolveMerchantOrderBy({ sortBy = "created_at", sortDir = "DESC", outer = false } = {}) {
+  const safeDir =
+    String(sortDir || "DESC").trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
+  if (sortBy === "merchant_code") {
+    return outer
+      ? `u.merchant_code_sort ${safeDir}, u.id ${safeDir}`
+      : `${MERCHANT_CODE_SORT_EXPR} ${safeDir}, u.id ${safeDir}`;
+  }
+  return `u.created_at ${safeDir}, u.id ${safeDir}`;
+}
 
 const adminMerchantsRepository = {
   async createMerchant({ adminId, values, reason, passwordHash }) {
@@ -307,6 +319,8 @@ const adminMerchantsRepository = {
     apiStatus,
     startDate,
     endDate,
+    sortBy = "created_at",
+    sortDir = "DESC",
     limit = 10,
     offset = 0,
   }, db = pool) {
@@ -334,6 +348,9 @@ const adminMerchantsRepository = {
     const queryParams = [...params, limit, offset];
     const limitIdx = queryParams.length - 1;
     const offsetIdx = queryParams.length;
+    const isCodeSort = sortBy === "merchant_code";
+    const innerOrderBy = resolveMerchantOrderBy({ sortBy, sortDir, outer: false });
+    const outerOrderBy = resolveMerchantOrderBy({ sortBy, sortDir, outer: true });
 
     const itemsResult = await db.query(
       `
@@ -353,11 +370,12 @@ const adminMerchantsRepository = {
           u.updated_at,
           ${OPERATIONAL_STATUS_EXPR} AS operational_status,
           ${API_STATUS_EXPR} AS api_status
+          ${isCodeSort ? `, ${MERCHANT_CODE_SORT_EXPR} AS merchant_code_sort` : ""}
           ${needKycInFilter ? `, k.tax_code, k.address, ${APPROVAL_STATUS_EXPR} AS approval_status` : ""}
         FROM users u
         ${needKycInFilter ? KYC_LATERAL_JOIN : ""}
         WHERE ${whereClause}
-        ORDER BY u.created_at DESC, u.id DESC
+        ORDER BY ${innerOrderBy}
         LIMIT $${limitIdx} OFFSET $${offsetIdx}
       )
       SELECT
@@ -388,7 +406,7 @@ const adminMerchantsRepository = {
         ORDER BY l.is_default DESC, l.created_at DESC
         LIMIT 1
       ) lb ON true
-      ORDER BY u.created_at DESC, u.id DESC
+      ORDER BY ${outerOrderBy}
       `,
       queryParams
     );
@@ -407,6 +425,8 @@ const adminMerchantsRepository = {
     apiStatus,
     startDate,
     endDate,
+    sortBy = "created_at",
+    sortDir = "DESC",
     limit,
   }, db = pool) {
     const { whereClause, params } = buildMerchantFilterClause({
@@ -420,6 +440,7 @@ const adminMerchantsRepository = {
     });
     const queryParams = [...params, limit];
     const limitIdx = queryParams.length;
+    const exportOrderBy = resolveMerchantOrderBy({ sortBy, sortDir, outer: false });
     const result = await db.query(
       `
       SELECT
@@ -448,7 +469,7 @@ const adminMerchantsRepository = {
         LIMIT 1
       ) lb ON true
       WHERE ${whereClause}
-      ORDER BY u.created_at DESC, u.id DESC
+      ORDER BY ${exportOrderBy}
       LIMIT $${limitIdx}
       `,
       queryParams,

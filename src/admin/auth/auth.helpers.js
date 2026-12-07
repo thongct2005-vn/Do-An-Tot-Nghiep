@@ -1,15 +1,11 @@
 // auth.helpers.js: Hàm kiểm tra thông tin đăng nhập quản trị viên tách khỏi tầng adminAuthService.
+const bcrypt = require("bcrypt");
 const adminAuthRepository = require("./auth.repository");
 const { httpError } = require("../../utils/common/http");
 const { isValidEmail } = require("../../utils/common/validators");
-const { LOGIN_LOCKOUT_DEFAULTS } = require("../../utils/auth/authHelpers");
-const {
-  assertAccountBasicEligibility,
-  verifyPasswordWithLockout,
-} = require("../../utils/auth/authHelpers");
 
 async function checkAdminCredentials(email, password) {
-  if (!email || !password) {
+  if (!email || typeof password !== "string" || password.length === 0) {
     throw httpError(400, "Thiếu email hoặc mật khẩu");
   }
 
@@ -18,30 +14,27 @@ async function checkAdminCredentials(email, password) {
   }
 
   const user = await adminAuthRepository.findAdminByEmail(email);
-  await assertAccountBasicEligibility({
-    user,
-    expectedRole: "ADMIN",
-    requireEmail: false,
-    notFoundMessage: "Tài khoản không tồn tại",
-    wrongRoleMessage: "Tài khoản không có quyền Quản trị viên",
-    resetFailedLogin: (id) => adminAuthRepository.resetFailedLogin(id),
-    identifier: email,
-  });
+  if (!user) {
+    throw httpError(404, "Tài khoản không tồn tại");
+  }
 
-  return verifyPasswordWithLockout({
-    user,
+  if (user.status !== "ACTIVE") {
+    throw httpError(403, "Tài khoản bị khóa");
+  }
+
+  if (user.role !== "ADMIN") {
+    throw httpError(403, "Tài khoản không có quyền Quản trị viên");
+  }
+
+  const isCorrectPassword = await bcrypt.compare(
     password,
-    identifier: email,
-    registerFailedLogin: () =>
-      adminAuthRepository.registerFailedLogin({
-        email,
-        maxAttempts: LOGIN_LOCKOUT_DEFAULTS.MAX_ATTEMPTS,
-        lockMinutes: LOGIN_LOCKOUT_DEFAULTS.LOCK_MINUTES,
-      }),
-    resetFailedLogin: (id) => adminAuthRepository.resetFailedLogin(id),
-    resetOnSuccess: true,
-    detailedErrorMessage: true,
-  });
+    user.password_hash || "",
+  );
+  if (!isCorrectPassword) {
+    throw httpError(400, "Mật khẩu không chính xác");
+  }
+
+  return user;
 }
 
 module.exports = {

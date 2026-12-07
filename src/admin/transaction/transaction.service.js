@@ -40,6 +40,8 @@ const adminTransactionService = {
     period,
     start_date,
     end_date,
+    sort_by,
+    sort_dir,
     now,
   }) {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -51,6 +53,8 @@ const adminTransactionService = {
       cleanStatus,
       cleanInitiatedBy,
       cleanAnomaly,
+      sortBy,
+      sortDir,
       filterStartDate,
       filterEndDate,
       periodInfo,
@@ -62,6 +66,8 @@ const adminTransactionService = {
       period,
       start_date,
       end_date,
+      sort_by,
+      sort_dir,
       now,
     });
 
@@ -83,6 +89,8 @@ const adminTransactionService = {
         keyword,
         startDate: filterStartDate,
         endDate: filterEndDate,
+        sortBy,
+        sortDir,
         limit: limitNum,
         offset,
       }),
@@ -785,6 +793,8 @@ const adminTransactionService = {
     period,
     start_date,
     end_date,
+    sort_by,
+    sort_dir,
     currentUser,
     now,
   }) {
@@ -793,6 +803,8 @@ const adminTransactionService = {
       cleanStatus,
       cleanInitiatedBy,
       cleanAnomaly,
+      sortBy,
+      sortDir,
       filterStartDate,
       filterEndDate,
       periodInfo,
@@ -804,6 +816,8 @@ const adminTransactionService = {
       period,
       start_date,
       end_date,
+      sort_by,
+      sort_dir,
       now,
     });
 
@@ -827,6 +841,8 @@ const adminTransactionService = {
       keyword,
       startDate: filterStartDate,
       endDate: filterEndDate,
+      sortBy,
+      sortDir,
       limit: 5001,
     });
 

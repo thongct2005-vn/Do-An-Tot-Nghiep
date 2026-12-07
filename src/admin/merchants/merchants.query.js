@@ -8,8 +8,19 @@ const FILTERS = {
   period: ['ALL', 'TODAY', 'DAY', 'THIS_WEEK', 'WEEK', 'THIS_MONTH', 'MONTH'],
 };
 
+const VALID_SORT_BY = ['created_at', 'merchant_code'];
+const VALID_SORT_DIR = ['asc', 'desc'];
+
 function invalid(name) {
   throw httpError(400, `Tham số ${name} không hợp lệ`);
+}
+
+function sortValue(value, name, allowed, fallback) {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value !== 'string') invalid(name);
+  const normalized = value.trim().toLowerCase();
+  if (!allowed.includes(normalized)) invalid(name);
+  return normalized;
 }
 
 function positiveInteger(value, name, fallback, max = Number.MAX_SAFE_INTEGER) {
@@ -77,10 +88,12 @@ function parseMerchantQuery(query = {}, now = new Date()) {
   if (!Number.isSafeInteger(offset)) invalid('page');
   const filters = Object.fromEntries(Object.keys(FILTERS).map(name => [name, enumValue(query[name], name)]));
   if (query.search !== undefined && (typeof query.search !== 'string' || query.search.trim().length > 200)) invalid('search');
+  const sortBy = sortValue(query.sort_by, 'sort_by', VALID_SORT_BY, 'created_at');
+  const sortDir = sortValue(query.sort_dir, 'sort_dir', VALID_SORT_DIR, 'desc').toUpperCase();
   return {
     page, limit, offset, search: query.search?.trim(), tab: filters.tab,
     approvalStatus: filters.approval_status, status: filters.status,
-    apiStatus: filters.api_status, ...dateRange(query, filters.period, now),
+    apiStatus: filters.api_status, sortBy, sortDir, ...dateRange(query, filters.period, now),
   };
 }
 

@@ -27,6 +27,8 @@ const adminTransactionController = {
         period,
         start_date,
         end_date,
+        sort_by,
+        sort_dir,
       } = req.query;
 
       const { buffer, fileName } =
@@ -39,6 +41,8 @@ const adminTransactionController = {
           period,
           start_date,
           end_date,
+          sort_by,
+          sort_dir,
           currentUser: req.user,
         });
 
@@ -61,6 +65,8 @@ const adminTransactionController = {
         period,
         start_date,
         end_date,
+        sort_by,
+        sort_dir,
       } = req.query;
 
       const result = await adminTransactionService.getTransactions({
@@ -74,6 +80,8 @@ const adminTransactionController = {
         period,
         start_date,
         end_date,
+        sort_by,
+        sort_dir,
       });
 
       return successResponse(

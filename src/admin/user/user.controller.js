@@ -46,12 +46,14 @@ const adminUserController = {
 
   async getUsers(req, res, next) {
     try {
-      const { page, limit, search, status } = req.query;
+      const { page, limit, search, status, sort_by, sort_dir } = req.query;
       const result = await adminUserService.getUsers({
         page,
         limit,
         search,
         status,
+        sort_by,
+        sort_dir,
       });
       return successResponse(
         res,

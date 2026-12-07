@@ -28,6 +28,8 @@ const VALID_ANOMALIES = [
   "HIGH_VALUE_TX",
   "ACTIVE_DISPUTE",
 ];
+const VALID_TRANSACTION_SORT_BY = ["created_at", "id"];
+const VALID_SORT_DIRS = ["asc", "desc"];
 const VALID_DISPUTE_TYPES = [
   "BALANCE_MISMATCH",
   "MISSING_SNAPSHOT",
@@ -311,6 +313,41 @@ function parseDateRange({ period, startDate, endDate, now }) {
   };
 }
 
+function parseTransactionSortParams({ sort_by, sort_dir } = {}) {
+  let cleanSortBy = "created_at";
+  if (sort_by !== undefined && sort_by !== null && sort_by !== "") {
+    if (typeof sort_by !== "string") {
+      throw httpError(400, "Tiêu chí sắp xếp giao dịch không hợp lệ");
+    }
+    cleanSortBy = sort_by.trim().toLowerCase();
+    if (!VALID_TRANSACTION_SORT_BY.includes(cleanSortBy)) {
+      throw httpError(
+        400,
+        `Tiêu chí sắp xếp không hợp lệ. Chỉ chấp nhận: ${VALID_TRANSACTION_SORT_BY.join(", ")}`,
+      );
+    }
+  }
+
+  let cleanSortDir = "desc";
+  if (sort_dir !== undefined && sort_dir !== null && sort_dir !== "") {
+    if (typeof sort_dir !== "string") {
+      throw httpError(400, "Chiều sắp xếp giao dịch không hợp lệ");
+    }
+    cleanSortDir = sort_dir.trim().toLowerCase();
+    if (!VALID_SORT_DIRS.includes(cleanSortDir)) {
+      throw httpError(
+        400,
+        `Chiều sắp xếp không hợp lệ. Chỉ chấp nhận: ${VALID_SORT_DIRS.join(", ")}`,
+      );
+    }
+  }
+
+  return {
+    sortBy: cleanSortBy,
+    sortDir: cleanSortDir.toUpperCase(),
+  };
+}
+
 function parseFilterParams({
   type,
   status,
@@ -319,6 +356,8 @@ function parseFilterParams({
   period,
   start_date,
   end_date,
+  sort_by,
+  sort_dir,
   now,
 }) {
   const cleanType = type ? type.trim().toUpperCase() : "ALL";
@@ -355,6 +394,8 @@ function parseFilterParams({
     );
   }
 
+  const { sortBy, sortDir } = parseTransactionSortParams({ sort_by, sort_dir });
+
   const { filterStartDate, filterEndDate, periodInfo } = parseDateRange({
     period,
     startDate: start_date,
@@ -367,6 +408,8 @@ function parseFilterParams({
     cleanStatus,
     cleanInitiatedBy,
     cleanAnomaly,
+    sortBy,
+    sortDir,
     filterStartDate,
     filterEndDate,
     periodInfo,
@@ -416,7 +459,7 @@ function calculateIntegrityAndAnomalies(t) {
           code: "MISSING_SNAPSHOT",
           severity: "WARNING",
           message:
-            "Giao dịch thiếu dữ liệu ảnh chụp số dư (snapshot) bắt buộc",
+            "Giao dịch thiếu dữ liệu ảnh chụp số dư bắt buộc",
         });
       } else {
         const isBankFunded = Boolean(t.linked_bank_account_id);
@@ -539,7 +582,7 @@ function calculateIntegrityAndAnomalies(t) {
       anomalies.push({
         code: "STUCK_PENDING",
         severity: "WARNING",
-        message: "Giao dịch ở trạng thái PENDING quá 15 phút chưa hoàn tất",
+        message: "Giao dịch ở trạng thái Đang xử lý quá 15 phút chưa hoàn tất",
       });
     }
   }
@@ -681,6 +724,8 @@ module.exports = {
   VALID_TRANSACTION_STATUSES,
   VALID_INITIATED_BY,
   VALID_ANOMALIES,
+  VALID_TRANSACTION_SORT_BY,
+  VALID_SORT_DIRS,
   VALID_DISPUTE_TYPES,
   VALID_RESOLUTION_RESULTS,
   POSTPAID_REPAY_ACTIONS,
@@ -688,6 +733,7 @@ module.exports = {
   evaluatePostpaidRefundEligibility,
   evaluateReversalEligibility,
   parseDateRange,
+  parseTransactionSortParams,
   parseFilterParams,
   calculateIntegrityAndAnomalies,
   resolveAdminNetAmount,

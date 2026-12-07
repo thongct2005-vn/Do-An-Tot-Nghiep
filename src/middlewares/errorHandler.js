@@ -68,7 +68,7 @@ const errorHandler = (err, req, res, next) => {
     }
   }
 
-  return errorResponse(res, statusCode, message, errorDetail);
+  return errorResponse(res, statusCode, message, errorDetail, err.errorCode || null);
 };
 
 module.exports = errorHandler;

@@ -1,9 +1,34 @@
 // dashboard.helpers.js: Cấu hình nhóm thời gian, dựng nhánh truy vấn hybrid rollup/tail và gom dữ liệu bucket cho Admin Dashboard.
 const pool = require("../../config/database");
+const { httpError } = require("../../utils/common/http");
+const { determineGroupBy } = require("../../utils/common/dateRange");
 const {
   ensureRollupConsistent,
   computeHybridWindow,
 } = require("./dashboardRollup");
+
+const VALID_DASHBOARD_GROUP_BY = ["hour", "day", "week", "month", "quarter"];
+
+function resolveDashboardChartGroupBy(totalDays, rawGroupBy) {
+  if (
+    rawGroupBy !== undefined &&
+    rawGroupBy !== null &&
+    String(rawGroupBy).trim() !== ""
+  ) {
+    const normalized = String(rawGroupBy).trim().toLowerCase();
+    if (!VALID_DASHBOARD_GROUP_BY.includes(normalized)) {
+      throw httpError(
+        400,
+        `group_by không hợp lệ. Chỉ chấp nhận: ${VALID_DASHBOARD_GROUP_BY.join(", ")}`,
+      );
+    }
+    return normalized;
+  }
+  if (totalDays > 366) {
+    return "quarter";
+  }
+  return determineGroupBy(totalDays);
+}
 
 const CANONICAL_TX_TYPES = [
   { type: "TOPUP", label: "Nạp tiền" },
@@ -21,6 +46,8 @@ function getTruncConfig(groupBy) {
       return { unit: "week", format: "YYYY-MM-DD" };
     case "month":
       return { unit: "month", format: "YYYY-MM" };
+    case "quarter":
+      return { unit: "quarter", format: 'YYYY-"Q"Q' };
     case "day":
     default:
       return { unit: "day", format: "YYYY-MM-DD" };
@@ -103,6 +130,8 @@ function buildBucketRowMap(rows) {
 
 module.exports = {
   CANONICAL_TX_TYPES,
+  VALID_DASHBOARD_GROUP_BY,
+  resolveDashboardChartGroupBy,
   getTruncConfig,
   buildHybridBranches,
   resolveConsistencyCutoff,

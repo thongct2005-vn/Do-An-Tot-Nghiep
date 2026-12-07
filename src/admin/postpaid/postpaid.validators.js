@@ -66,7 +66,13 @@ function parseWalletListFilters(query = {}) {
   }
 
   const rawSortBy = String(query.sort_by || "updated_at").trim().toLowerCase();
-  const sortBy = ["used_amount", "credit_limit", "due_date", "updated_at"].includes(rawSortBy)
+  const sortBy = [
+    "used_amount",
+    "credit_limit",
+    "due_date",
+    "updated_at",
+    "activated_at",
+  ].includes(rawSortBy)
     ? rawSortBy
     : "updated_at";
   const sortDir = String(query.sort_dir || "desc").trim().toLowerCase() === "asc" ? "ASC" : "DESC";

@@ -20,6 +20,15 @@ const {
   canUseRollupCount,
 } = require("./transaction.queries");
 
+function resolveTransactionOrderBy(alias, sortBy, sortDir) {
+  const safeDir =
+    String(sortDir || "DESC").trim().toUpperCase() === "ASC" ? "ASC" : "DESC";
+  if (sortBy === "id") {
+    return `${alias}.id ${safeDir}`;
+  }
+  return `${alias}.created_at ${safeDir}, ${alias}.id ${safeDir}`;
+}
+
 const adminTransactionRepository = {
   async countTransactions({
     type,
@@ -114,6 +123,8 @@ const adminTransactionRepository = {
     keyword,
     startDate,
     endDate,
+    sortBy = "created_at",
+    sortDir = "DESC",
     limit = 20,
     offset = 0,
   }) {
@@ -134,6 +145,9 @@ const adminTransactionRepository = {
     const limitIdx = queryParams.length;
     queryParams.push(offset);
     const offsetIdx = queryParams.length;
+
+    const innerOrderBy = resolveTransactionOrderBy("t", sortBy, sortDir);
+    const outerOrderBy = resolveTransactionOrderBy("p", sortBy, sortDir);
 
     const filterJoins = [];
     if (needUsersInFilter) {
@@ -162,7 +176,7 @@ const adminTransactionRepository = {
         FROM transactions t
         ${filterJoins.join("\n        ")}
         WHERE ${whereClause}
-        ORDER BY t.created_at DESC, t.id DESC
+        ORDER BY ${innerOrderBy}
         LIMIT $${limitIdx} OFFSET $${offsetIdx}
       ),
       paged_audit AS (
@@ -231,7 +245,7 @@ const adminTransactionRepository = {
       LEFT JOIN paged_audit pa ON pa.transaction_id = p.id::TEXT
       LEFT JOIN users au ON pa.admin_id = au.id
       ${buildAdminPostpaidEntryLateralJoinSql("p")}
-      ORDER BY p.created_at DESC, p.id DESC
+      ORDER BY ${outerOrderBy}
     `;
 
     const result = await pool.query(query, queryParams);
@@ -375,6 +389,8 @@ const adminTransactionRepository = {
     keyword,
     startDate,
     endDate,
+    sortBy = "created_at",
+    sortDir = "DESC",
     limit = 5001,
   }) {
     const { whereClause, params } = buildFilterConditions({
@@ -390,6 +406,7 @@ const adminTransactionRepository = {
     const queryParams = [...params];
     queryParams.push(limit);
     const limitIdx = queryParams.length;
+    const exportOrderBy = resolveTransactionOrderBy("t", sortBy, sortDir);
 
     const query = `
       SELECT 
@@ -442,7 +459,7 @@ const adminTransactionRepository = {
       LEFT JOIN users au ON ach.admin_id = au.id
       ${buildAdminPostpaidEntryLateralJoinSql("t")}
       WHERE ${whereClause}
-      ORDER BY t.created_at DESC, t.id DESC
+      ORDER BY ${exportOrderBy}
       LIMIT $${limitIdx}
     `;
 

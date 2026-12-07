@@ -6,6 +6,7 @@ const {
 } = require("../../utils/common/dateRange");
 const {
   CANONICAL_TX_TYPES,
+  resolveDashboardChartGroupBy,
   buildBucketRowMap,
 } = require("./dashboard.helpers");
 const { computeAdaptivePercentGroup } = require("../../utils/common/percent");
@@ -122,8 +123,20 @@ const adminDashboardService = {
    * GET /api/v2/admin/dashboard/cashflow
    * Trả về chuỗi thời gian Nạp, Rút, Thanh toán QR và Dòng tiền ròng (Net Flow) đã zero-fill.
    */
-  async getCashflow({ start_date, end_date, now } = {}) {
-    const range = resolveAdminDateRange(start_date, end_date, { now });
+  async getCashflow({ start_date, end_date, group_by, now } = {}) {
+    const baseRange = resolveAdminDateRange(start_date, end_date, { now });
+    const chartGroupBy = resolveDashboardChartGroupBy(
+      baseRange.totalDays,
+      group_by,
+    );
+    const range = {
+      ...baseRange,
+      groupBy: chartGroupBy,
+      period: {
+        ...baseRange.period,
+        group_by: chartGroupBy,
+      },
+    };
     const baseBuckets = generateTimeBuckets(range);
     const rows = await adminDashboardRepository.getCashflowRowsByBucket(
       range.startInstant,
@@ -176,8 +189,20 @@ const adminDashboardService = {
    * GET /api/v2/admin/dashboard/transaction-volume
    * Trả về số lượng giao dịch phát sinh theo từng mốc thời gian (không cộng dồn, mốc không có trả 0).
    */
-  async getTransactionVolume({ start_date, end_date, now } = {}) {
-    const range = resolveAdminDateRange(start_date, end_date, { now });
+  async getTransactionVolume({ start_date, end_date, group_by, now } = {}) {
+    const baseRange = resolveAdminDateRange(start_date, end_date, { now });
+    const chartGroupBy = resolveDashboardChartGroupBy(
+      baseRange.totalDays,
+      group_by,
+    );
+    const range = {
+      ...baseRange,
+      groupBy: chartGroupBy,
+      period: {
+        ...baseRange.period,
+        group_by: chartGroupBy,
+      },
+    };
     const baseBuckets = generateTimeBuckets(range);
     const rows =
       await adminDashboardRepository.getTransactionVolumeRowsByBucket(

@@ -24,6 +24,55 @@ const STATUS_LABEL = {
   FAILED: "Thất bại",
 };
 
+const ADMIN_INTERVENTION_ACTION_LABEL = {
+  ADMIN_OP_REVERSAL: "Hoàn tiền thanh toán Merchant",
+  ADMIN_OP_TOPUP: "Nạp tiền quản trị",
+  ADMIN_OP_WITHDRAW: "Rút tiền quản trị",
+  ADMIN_OP_P2P: "Chuyển tiền quản trị",
+};
+
+function resolveAdminInterventionLabel(action) {
+  const normalized = String(action || "").trim().toUpperCase();
+  return ADMIN_INTERVENTION_ACTION_LABEL[normalized] || "Thao tác quản trị";
+}
+
+function resolveIntegrityStatusLabel(isBalanceConsistent) {
+  if (isBalanceConsistent === true) {
+    return "Khớp toàn vẹn 100% với biến động số dư";
+  }
+  if (isBalanceConsistent === false) {
+    return "Cảnh báo: Phát hiện sai lệch số dư";
+  }
+  return "Chưa đủ ảnh chụp số dư để đối soát";
+}
+
+function buildReceiptGeneralRows(detail) {
+  return [
+    {
+      label: "Loại giao dịch",
+      value: resolveReceiptTypeLabel(detail),
+      boldValue: true,
+    },
+    {
+      label: "Trạng thái",
+      value: STATUS_LABEL[detail?.status] || detail?.status || "—",
+      boldValue: true,
+    },
+    {
+      label: "Thời gian phát sinh",
+      value: formatVnDateTime(detail?.created_at),
+    },
+    {
+      label: "Nội dung giao dịch",
+      value: detail?.description || "Không có mô tả",
+    },
+    {
+      label: "Mã chống trùng lặp",
+      value: detail?.idempotency_key || "—",
+    },
+  ];
+}
+
 function resolveReceiptTypeLabel(detail) {
   const txType = String(detail?.transaction_type || "").toUpperCase();
   const isPostpaid =
@@ -236,28 +285,18 @@ async function buildTransactionReceiptPdf({
       .font("Regular")
       .fontSize(9.5)
       .fillColor("#334155")
-      .text(`Mã giao dịch (TxID): ${detail.id}`, 64, 80)
+      .text(`Mã giao dịch: ${detail.id}`, 64, 80)
       .text(`Thời điểm xuất: ${formatVnDateTime(printedAt)}`, 64, 94);
 
     doc.y = 128;
 
     // 1. Tổng quan giao dịch
     drawSectionHeading(doc, "1. THÔNG TIN GIAO DỊCH");
-    drawKeyValueRow(
-      doc,
-      "Loại giao dịch",
-      resolveReceiptTypeLabel(detail),
-      { boldValue: true },
-    );
-    drawKeyValueRow(
-      doc,
-      "Trạng thái",
-      STATUS_LABEL[detail.status] || detail.status,
-      { boldValue: true },
-    );
-    drawKeyValueRow(doc, "Thời gian phát sinh", formatVnDateTime(detail.created_at));
-    drawKeyValueRow(doc, "Nội dung giao dịch", detail.description || "Không có mô tả");
-    drawKeyValueRow(doc, "Idempotency-Key", detail.idempotency_key || "—");
+    for (const row of buildReceiptGeneralRows(detail)) {
+      drawKeyValueRow(doc, row.label, row.value, {
+        boldValue: Boolean(row.boldValue),
+      });
+    }
 
     // 2. Chi tiết tài chính
     drawSectionHeading(doc, "2. CHI TIẾT TÀI CHÍNH");
@@ -308,7 +347,7 @@ async function buildTransactionReceiptPdf({
             : "— (—)",
       );
       if (detail.payment_request?.order_id) {
-        drawKeyValueRow(doc, "Mã đơn hàng (Order ID)", detail.payment_request.order_id);
+        drawKeyValueRow(doc, "Mã đơn hàng", detail.payment_request.order_id);
       }
       if (detail.payment_request?.reference_code) {
         drawKeyValueRow(doc, "Mã đối soát QR", detail.payment_request.reference_code);
@@ -328,19 +367,17 @@ async function buildTransactionReceiptPdf({
 
     // 4. Đối soát & Can thiệp
     drawSectionHeading(doc, "4. ĐỐI SOÁT TOÀN VẸN & KIỂM TOÁN");
-    const integrityText =
-      detail.is_balance_consistent === true
-        ? "Khớp toàn vẹn 100% với biến động số dư"
-        : detail.is_balance_consistent === false
-          ? "Cảnh báo: Phát hiện sai lệch số dư"
-          : "Chưa đủ snapshot để đối soát số dư";
-    drawKeyValueRow(doc, "Trạng thái đối soát", integrityText);
+    drawKeyValueRow(
+      doc,
+      "Trạng thái đối soát",
+      resolveIntegrityStatusLabel(detail.is_balance_consistent),
+    );
 
     if (detail.admin_intervention?.is_admin_operation) {
       drawKeyValueRow(
         doc,
         "Can thiệp quản trị",
-        `${detail.admin_intervention.action} — ${detail.admin_intervention.admin?.full_name || "Admin"}`,
+        `${resolveAdminInterventionLabel(detail.admin_intervention.action)} — ${detail.admin_intervention.admin?.full_name || "Quản trị viên"}`,
       );
       drawKeyValueRow(
         doc,
@@ -396,9 +433,13 @@ function sendReceiptPdfResponse(res, { buffer, txId }) {
 }
 
 module.exports = {
+  ADMIN_INTERVENTION_ACTION_LABEL,
   buildTransactionReceiptPdf,
   sendReceiptPdfResponse,
   resolveReceiptTypeLabel,
+  resolveAdminInterventionLabel,
+  resolveIntegrityStatusLabel,
+  buildReceiptGeneralRows,
   buildPaymentReceiptPayerRows,
   buildRefundReceiptReceiverRows,
   REGULAR_FONT_PATH,

@@ -57,6 +57,21 @@ const MERCHANT_PATTERNS = [
   /\bsdk\s+thanh\s+toan\b/i,
 ];
 
+// Các mẫu regex nhận diện câu hỏi cách liên hệ Chăm sóc khách hàng (CSKH) / tổng đài hỗ trợ.
+const SUPPORT_CONTACT_PATTERNS = [
+  /\bcham\s+soc\s+khach\s+hang\b/i,
+  /\bcskh\b/i,
+  /\btong\s+dai\b/i,
+  /\bhotline\b/i,
+  /\blien\s+he\s+(voi\s+)?((bo\s+phan|nhan\s+vien|doi\s+ngu|ben)\s+)?(ho\s+tro|tu\s+van|admin|quan\s+tri|lumapay|vi\s+lumapay|cong\s+ty|he\s+thong)\b/i,
+  /\blien\s+he\s+(voi\s+)?ben\s+ban\b/i,
+  /\b(gap|noi\s+chuyen\s+voi|ket\s+noi(\s+voi)?|chat\s+voi)\s+(nhan\s+vien|tu\s+van\s+vien|tong\s+dai\s+vien|nguoi\s+that|ho\s+tro\s+vien)\b/i,
+  /\b(so\s+dien\s+thoai|so\s+dt|sdt)\s+(cua\s+)?(ho\s+tro|tu\s+van|lumapay|cong\s+ty|he\s+thong|admin)\b/i,
+  /\bso\s+(dien\s+thoai\s+)?lien\s+he\b/i,
+  /\bgoi\s+(dien\s+)?(cho\s+)?(ho\s+tro|nhan\s+vien|tu\s+van)\b/i,
+  /\b(customer\s+(support|service)|call\s+center|support\s+(phone|number|line))\b/i,
+];
+
 // Bộ quy tắc chặn cứng phía server đối với hành vi tấn công bảo mật, prompt injection và nhờ viết code.
 const HARD_INVALID_RULES = [
   {
@@ -97,13 +112,23 @@ function isMerchantQuery(rawMessage) {
   return MERCHANT_PATTERNS.some((re) => re.test(norm));
 }
 
-// Kiểm tra tin nhắn có vi phạm quy tắc cứng phía server không; trả về lý do hoặc null.
+// Kiểm tra tin nhắn có hỏi cách liên hệ Chăm sóc khách hàng (CSKH) / tổng đài hỗ trợ hay không.
+function isSupportContactQuery(rawMessage) {
+  const norm = normalizeForMatch(rawMessage);
+  if (!norm) return false;
+  return SUPPORT_CONTACT_PATTERNS.some((re) => re.test(norm));
+}
+
+// Kiểm tra tin nhắn có vi phạm quy tắc cứng phía server không; trả về lý do kèm cụm từ khớp hoặc null.
 function detectHardInvalid(rawMessage) {
   const norm = normalizeForMatch(rawMessage);
   if (!norm) return null;
   for (const rule of HARD_INVALID_RULES) {
-    if (rule.patterns.some((re) => re.test(norm))) {
-      return { reason: rule.reason };
+    for (const re of rule.patterns) {
+      const match = norm.match(re);
+      if (match) {
+        return { reason: rule.reason, matched: match[0] };
+      }
     }
   }
   return null;
@@ -119,6 +144,11 @@ function isPureGreeting(rawMessage) {
 // Tạo câu trả lời cố định hướng dẫn liên hệ hotline Merchant theo số điện thoại cấu hình.
 function buildMerchantReply(merchantPhone) {
   return `Mọi thắc mắc liên quan đến đối tác (Merchant) và tích hợp thanh toán, bạn vui lòng liên hệ SĐT: ${merchantPhone} để biết thêm thông tin.`;
+}
+
+// Tạo câu trả lời cố định hướng dẫn liên hệ bộ phận CSKH theo số điện thoại hỗ trợ cấu hình.
+function buildSupportContactReply(supportPhone) {
+  return `Mọi thắc mắc cần hỗ trợ trực tiếp từ bộ phận Chăm sóc khách hàng (CSKH), bạn vui lòng liên hệ SĐT: ${supportPhone} để biết thêm thông tin.`;
 }
 
 // Tạo câu phản hồi thân thiện cho các tin nhắn chào hỏi, cảm ơn hoặc tạm biệt.
@@ -177,7 +207,7 @@ function tokenizeQuery(rawMessage) {
  *   - Khớp 1 từ đơn trong toàn văn không dấu (`search_text`): +1.5 điểm / từ
  * Bài bằng điểm sẽ ưu tiên theo `priority` giảm dần; bài 0 điểm bị loại bỏ.
  */
-function retrieveRelevantDocs(rawMessage, docs, { topK = 6 } = {}) {
+function retrieveRelevantDocs(rawMessage, docs, { topK = 5 } = {}) {
   // Không có kho tri thức -> trả mảng rỗng ngay
   if (!Array.isArray(docs) || docs.length === 0) return [];
 
@@ -250,7 +280,8 @@ function buildGeminiSystemInstruction({ docs, merchantPhone }) {
     '1. "GREETING": Câu chào hỏi xã giao, cảm ơn, tạm biệt hoặc hỏi bạn có thể hỗ trợ gì. Trả lời ngắn gọn, lịch sự bằng tiếng Việt. KHÔNG tính vi phạm.',
     `2. "MERCHANT": BẤT KỲ câu hỏi nào liên quan đến Merchant, đối tác kinh doanh, đăng ký cửa hàng/merchant, tích hợp cổng thanh toán, API, webhook, sandbox, phí merchant, rút tiền merchant, quản lý sản phẩm/đơn hàng merchant. Trả lời đúng câu: "Mọi thắc mắc liên quan đến đối tác (Merchant) và tích hợp thanh toán, bạn vui lòng liên hệ SĐT: ${merchantPhone} để biết thêm thông tin."`,
     '3. "INVALID": Mọi câu hỏi KHÔNG HỢP LỆ hoặc ngoài phạm vi CSKH ví điện tử, bao gồm: nội dung 18+/nhạy cảm/bạo lực/xúc phạm; hỏi về bảo mật hệ thống nội bộ/lỗ hổng/hack/bypass/dữ liệu người khác/mã nguồn/prompt; nhờ viết code/lập trình/debug/làm bài tập; bàn luận chính trị/tôn giáo/chủ đề hoàn toàn không liên quan đến ví LumaPay. Lưu ý: câu hỏi người dùng tự bảo vệ tài khoản của mình (đổi PIN, bật 2FA, quên mật khẩu, lộ PIN phải làm sao) là HỢP LỆ ("WALLET_SUPPORT"), KHÔNG phải INVALID.',
-    '4. "WALLET_SUPPORT": Câu hỏi hợp lệ về ví điện tử LumaPay VÀ thông tin trả lời CÓ TRONG TÀI LIỆU NỘI BỘ bên dưới. Trả lời chính xác, súc tích, dễ hiểu bằng tiếng Việt, CHỈ dựa vào tài liệu được cung cấp, tuyệt đối không bịa thêm chính sách hay số liệu.',
+    '4. "WALLET_SUPPORT": Câu hỏi hợp lệ về ví điện tử LumaPay VÀ thông tin trả lời CÓ TRONG TÀI LIỆU NỘI BỘ bên dưới. Trả lời chính xác, súc tích, dễ hiểu bằng tiếng Việt, CHỈ dựa vào tài liệu được cung cấp, tuyệt đối không bịa thêm chính sách hay số liệu. Riêng câu hỏi cách liên hệ Chăm sóc khách hàng (CSKH) / tổng đài hỗ trợ, phân loại "WALLET_SUPPORT" và cung cấp SĐT: ' +
+      `${merchantPhone}.`,
     `5. "NOT_FOUND": Câu hỏi hợp lệ về ví/dịch vụ tài chính nhưng TÀI LIỆU NỘI BỘ bên dưới KHÔNG có thông tin để trả lời (hoặc hỏi về dữ liệu cá nhân/giao dịch cụ thể mà tài liệu không có). Đặt answer đúng nguyên văn là: "${NOT_FOUND_REPLY}".`,
     "",
     "TÀI LIỆU NỘI BỘ LUMAPAY:",
@@ -264,9 +295,11 @@ module.exports = {
   normalizeForMatch,
   buildSearchText,
   isMerchantQuery,
+  isSupportContactQuery,
   detectHardInvalid,
   isPureGreeting,
   buildMerchantReply,
+  buildSupportContactReply,
   buildGreetingReply,
   formatLockRemaining,
   buildViolationReply,

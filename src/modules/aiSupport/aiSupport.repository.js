@@ -100,7 +100,7 @@ const aiSupportRepository = {
           updated_at: now,
         },
       },
-      { new: true, lean: true },
+      { returnDocument: "after", lean: true },
     );
   },
 
@@ -128,7 +128,7 @@ const aiSupportRepository = {
         $inc: { total_violations: 1 },
         $setOnInsert: { user_id: String(userId) },
       },
-      { upsert: true, new: true, lean: true },
+      { upsert: true, returnDocument: "after", lean: true },
     );
   },
 

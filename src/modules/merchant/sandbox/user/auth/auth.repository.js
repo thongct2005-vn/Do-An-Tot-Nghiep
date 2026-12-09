@@ -14,6 +14,17 @@ const authRepository = {
     clearFcmOnLogout: true,
   }),
 
+  async findBasicUserById(userId) {
+    const result = await pool.query(
+      `SELECT id, phone, full_name, status
+         FROM users
+        WHERE id = $1
+        LIMIT 1`,
+      [userId],
+    );
+    return result.rows[0] ?? null;
+  },
+
   async findUserByPhone(phone) {
     const result = await pool.query(
       `SELECT u.id, u.phone, u.full_name, u.email, u.password_hash, u.status, u.failed_login_attempts,

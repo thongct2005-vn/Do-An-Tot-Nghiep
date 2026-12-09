@@ -2,7 +2,6 @@
 const { successResponse, runWithRiskFailure } = require("../../utils/common/http");
 const authService = require("./auth.service");
 const { clearFailure, recordFailure } = require("../../utils/security/risk");
-const { buildBasicUserInfo } = require("../../utils/auth/authHelpers");
 
 const authController = {
   async isPhoneExist(req, res, next) {
@@ -141,14 +140,8 @@ const authController = {
 
   async getMe(req, res, next) {
     try {
-      const { user_id: userId, phone, full_name: fullName } = req.user;
-      const result = {
-        user_info: buildBasicUserInfo({
-          id: userId,
-          phone,
-          full_name: fullName,
-        }),
-      };
+      const { user_id: userId } = req.user;
+      const result = await authService.getMe(userId);
       return successResponse(
         res,
         200,

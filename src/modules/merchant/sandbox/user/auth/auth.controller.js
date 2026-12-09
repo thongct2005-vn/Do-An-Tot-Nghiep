@@ -1,6 +1,5 @@
 // auth.controller.js: Controller xử lý HTTP đăng nhập, đăng ký và thông tin phiên cho User Sandbox.
 const { successResponse } = require("../../../../../utils/common/http");
-const { buildBasicUserInfo } = require("../../../../../utils/auth/authHelpers");
 const authService = require("./auth.service");
 
 const authController = {
@@ -61,12 +60,13 @@ const authController = {
 
   async getMe(req, res, next) {
     try {
-      const { user_id: userId, phone, full_name: fullName } = req.user;
+      const { user_id: userId } = req.user;
+      const result = await authService.getMe(userId);
       return successResponse(
         res,
         200,
         "Lấy thông tin người dùng thành công",
-        { user_info: buildBasicUserInfo({ id: userId, phone, full_name: fullName }) },
+        result,
       );
     } catch (e) {
       next(e);

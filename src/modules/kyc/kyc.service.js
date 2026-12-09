@@ -30,7 +30,7 @@ const kycService = {
         throw httpError(400, "Thông tin định danh đã được đăng ký trước đó");
       }
 
-      return await kycRepository.saveKYCResult({
+      const result = await kycRepository.saveKYCResult({
         idNumber: ocrInfo.id,
         userId,
         fullName: ocrInfo.name,
@@ -43,6 +43,7 @@ const kycService = {
         status: "APPROVED",
         matchScore: matchResult.score,
       });
+      return { ...result.rows[0], full_name: ocrInfo.name };
     } catch (e) {
       removeTempFiles([frontPath, backPath, facePath]);
       throw e;

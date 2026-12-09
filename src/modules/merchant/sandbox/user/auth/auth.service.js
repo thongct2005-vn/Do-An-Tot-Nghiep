@@ -66,6 +66,22 @@ const authService = {
     };
   },
 
+  async getMe(userId) {
+    if (!userId) {
+      throw httpError(401, "Thiếu thông tin phiên đăng nhập");
+    }
+    const user = await authRepository.findBasicUserById(userId);
+    if (!user) {
+      throw httpError(404, "Không tìm thấy người dùng");
+    }
+    if (user.status && user.status !== "ACTIVE") {
+      throw httpError(403, "Tài khoản bị khóa");
+    }
+    return {
+      user_info: buildBasicUserInfo(user),
+    };
+  },
+
   async logout(userId) {
     if (!userId) {
       throw httpError(400, "Thiếu thông tin để đăng xuất");

@@ -19,6 +19,7 @@ const {
 } = require("../../models/mongo/userLoginEvent.model");
 const { maskEmail } = require("../../utils/common/text");
 const {
+  buildBasicUserInfo,
   buildFirstLoginChallenge,
   changeFirstLoginPassword,
 } = require("../../utils/auth/authHelpers");
@@ -277,6 +278,22 @@ const authService = {
       throw httpError(400, "Thiếu thông tin người dùng");
     }
     await authRepository.disableTotp(userId);
+  },
+
+  async getMe(userId) {
+    if (!userId) {
+      throw httpError(401, "Thiếu thông tin phiên đăng nhập");
+    }
+    const user = await authRepository.findBasicUserById(userId);
+    if (!user) {
+      throw httpError(404, "Không tìm thấy người dùng");
+    }
+    if (user.status !== "ACTIVE") {
+      throw httpError(403, "Tài khoản bị khóa");
+    }
+    return {
+      user_info: buildBasicUserInfo(user),
+    };
   },
 
   async logout(userId) {

@@ -78,6 +78,17 @@ async function assertFaceMatchesApprovedKyc({ approved, facePath }) {
   }
 }
 
+async function verifyFaceAgainstApprovedKyc({ approved, facePath }) {
+  if (!facePath) {
+    throw httpError(400, "Thiếu ảnh khuôn mặt");
+  }
+  const livenessResult = await viettelAIService.checkLiveness(facePath);
+  if (!livenessResult.isLive) {
+    throw httpError(422, "Không xác thực được khuôn mặt thật");
+  }
+  await assertFaceMatchesApprovedKyc({ approved, facePath });
+}
+
 function safeUnlinkFiles(paths) {
   for (const p of paths) {
     if (p && fs.existsSync(p)) {
@@ -91,5 +102,6 @@ function safeUnlinkFiles(paths) {
 module.exports = {
   analyzeDocuments,
   assertFaceMatchesApprovedKyc,
+  verifyFaceAgainstApprovedKyc,
   safeUnlinkFiles,
 };

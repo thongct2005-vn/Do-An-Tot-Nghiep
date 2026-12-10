@@ -3,6 +3,10 @@
 // Câu trả lời cố định khi câu hỏi hợp lệ nhưng không có dữ liệu trong kho tri thức.
 const NOT_FOUND_REPLY = "Không tìm thấy thông tin liên quan";
 
+// Câu trả lời cố định cho yêu cầu hỗ trợ giao dịch theo mã (trả ngay bằng regex, không gọi AI).
+const TRANSACTION_SUPPORT_REPLY =
+  "Tính năng hỗ trợ giao dịch đang phát triển. Vui lòng thử lại sau.";
+
 // Danh sách từ nối/đại từ tiếng Việt không dấu bị loại bỏ khi tách từ khóa tìm kiếm.
 const VIETNAMESE_STOP_WORDS = new Set([
   "la", "gi", "cua", "co", "khong", "duoc", "nhu", "the", "nao", "sao",
@@ -72,6 +76,12 @@ const SUPPORT_CONTACT_PATTERNS = [
   /\b(customer\s+(support|service)|call\s+center|support\s+(phone|number|line))\b/i,
 ];
 
+// Các mẫu regex nhận diện yêu cầu hỗ trợ giao dịch cụ thể theo mã giao dịch.
+const TRANSACTION_SUPPORT_PATTERNS = [
+  /\bho\s+tro\s+(ve\s+)?(giao\s+dich\s+ma|ma\s+giao\s+dich)\b/i,
+  /\b(tra\s+soat|kiem\s+tra|khieu\s+nai|xu\s+ly)\s+(ve\s+)?(giao\s+dich\s+ma|ma\s+giao\s+dich)\b/i,
+];
+
 // Bộ quy tắc chặn cứng phía server đối với hành vi tấn công bảo mật, prompt injection và nhờ viết code.
 const HARD_INVALID_RULES = [
   {
@@ -117,6 +127,13 @@ function isSupportContactQuery(rawMessage) {
   const norm = normalizeForMatch(rawMessage);
   if (!norm) return false;
   return SUPPORT_CONTACT_PATTERNS.some((re) => re.test(norm));
+}
+
+// Kiểm tra tin nhắn có yêu cầu hỗ trợ giao dịch cụ thể theo mã giao dịch hay không.
+function isTransactionSupportQuery(rawMessage) {
+  const norm = normalizeForMatch(rawMessage);
+  if (!norm) return false;
+  return TRANSACTION_SUPPORT_PATTERNS.some((re) => re.test(norm));
 }
 
 // Kiểm tra tin nhắn có vi phạm quy tắc cứng phía server không; trả về lý do kèm cụm từ khớp hoặc null.
@@ -291,11 +308,13 @@ function buildGeminiSystemInstruction({ docs, merchantPhone }) {
 
 module.exports = {
   NOT_FOUND_REPLY,
+  TRANSACTION_SUPPORT_REPLY,
   stripVietnameseAccents,
   normalizeForMatch,
   buildSearchText,
   isMerchantQuery,
   isSupportContactQuery,
+  isTransactionSupportQuery,
   detectHardInvalid,
   isPureGreeting,
   buildMerchantReply,

@@ -147,6 +147,25 @@ const authMiddleware = {
     }
   },
 
+  verifyUserTotpRecoverOtpToken: createTotpRecoverTokenVerifier(
+    "x-otp-token",
+    "user_totp_recover_otp",
+    "totp_recover_otp",
+    "Thiếu mã phiên khôi phục Google Authenticator",
+  ),
+  verifyUserTotpRecoverFaceToken: createTotpRecoverTokenVerifier(
+    "x-recover-token",
+    "user_totp_recover_face",
+    "totp_recover_face",
+    "Thiếu mã phiên xác thực khuôn mặt khôi phục Google Authenticator",
+  ),
+  verifyMerchantTotpRecoverOtpToken: createTotpRecoverTokenVerifier(
+    "x-otp-token",
+    "merchant_totp_recover_otp",
+    "totp_recover_otp",
+    "Thiếu mã phiên khôi phục Google Authenticator",
+  ),
+
   verifyMerchantChangePasswordOtpToken: verifyScopedOtpToken(
     "merchant_change_password_otp",
   ),
@@ -497,6 +516,26 @@ function verifyScopedOtpToken(purpose) {
   };
 }
 
+function createTotpRecoverTokenVerifier(
+  headerName,
+  purpose,
+  contextKey,
+  missingMessage,
+) {
+  return (req, res, next) => {
+    try {
+      const token = req.headers[headerName];
+      if (!token) {
+        throw httpError(401, missingMessage);
+      }
+      req.otpUser = tokenUtil.verifyOtpToken(token, purpose);
+      next();
+    } catch (e) {
+      handleTokenError(e, next, contextKey);
+    }
+  };
+}
+
 const TOKEN_ERROR_CONTEXTS = {
   access_session: {
     statusCode: 401,
@@ -547,6 +586,18 @@ const TOKEN_ERROR_CONTEXTS = {
     statusCode: 401,
     expiredMessage: "Phiên xác thực định danh đã hết hạn, vui lòng thực hiện lại",
     invalidMessage: "Mã phiên xác thực định danh không hợp lệ",
+  },
+  totp_recover_otp: {
+    statusCode: 401,
+    expiredMessage:
+      "Phiên khôi phục Google Authenticator đã hết hạn, vui lòng thực hiện lại",
+    invalidMessage: "Mã phiên khôi phục Google Authenticator không hợp lệ",
+  },
+  totp_recover_face: {
+    statusCode: 401,
+    expiredMessage:
+      "Phiên xác thực khuôn mặt đã hết hạn, vui lòng thực hiện lại",
+    invalidMessage: "Mã phiên xác thực khuôn mặt không hợp lệ",
   },
   reset_password: {
     statusCode: 401,

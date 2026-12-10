@@ -264,6 +264,35 @@ async function sendUserAccountCreatedEmail({ to, fullName, phone, tempPassword }
   }
 }
 
+async function sendTotpDisabledAlertEmail({ to, phone }) {
+  const safePhone = escapeHtmlText(phone || "");
+  const subject = "[LumaPay] Cảnh báo bảo mật: Google Authenticator đã được tắt";
+  const text = [
+    "Xin chào,",
+    "",
+    `Xác thực 2 lớp bằng Google Authenticator trên tài khoản ${phone || ""} vừa được tắt thông qua quy trình khôi phục.`,
+    "Tài khoản đã chuyển về nhận mã OTP qua email và đăng xuất khỏi các phiên đang hoạt động.",
+    "",
+    "Nếu bạn KHÔNG thực hiện thao tác này, hãy đổi mật khẩu ngay lập tức và liên hệ chăm sóc khách hàng LumaPay.",
+  ].join("\n");
+  const html = `
+    <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937;">
+      <h2 style="color: #b91c1c; margin-bottom: 12px;">Cảnh báo bảo mật tài khoản</h2>
+      <p>Xác thực 2 lớp bằng <strong>Google Authenticator</strong> trên tài khoản <code>${safePhone}</code> vừa được tắt thông qua quy trình khôi phục.</p>
+      <p>Tài khoản đã chuyển về nhận mã OTP qua email và đăng xuất khỏi các phiên đang hoạt động.</p>
+      <p style="color: #991b1b;"><strong>Nếu bạn không thực hiện thao tác này</strong>, vui lòng đổi mật khẩu ngay lập tức và liên hệ chăm sóc khách hàng LumaPay.</p>
+    </div>
+  `;
+
+  await transporter.sendMail({
+    from: `"LumaPay" <${process.env.GMAIL_USER}>`,
+    to,
+    subject,
+    text,
+    html,
+  });
+}
+
 module.exports = {
   sendOtpEmail,
   sendTransactionExportEmail,
@@ -273,4 +302,5 @@ module.exports = {
   isWeakUserTemporaryPassword,
   generateUserTemporaryPassword,
   sendUserAccountCreatedEmail,
+  sendTotpDisabledAlertEmail,
 };

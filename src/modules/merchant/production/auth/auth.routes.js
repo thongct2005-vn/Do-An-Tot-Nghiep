@@ -70,6 +70,26 @@ router.post(
   merchantAuthController.disableTotp,
 );
 router.post(
+  "/totp/recover/request",
+  loginRisk,
+  loginLimiter,
+  merchantAuthController.requestTotpRecover,
+);
+router.post(
+  "/totp/recover/resend-otp",
+  authMiddleware.verifyMerchantTotpRecoverOtpToken,
+  otpRisk,
+  sendOtpLimiter,
+  merchantAuthController.resendTotpRecoverOtp,
+);
+router.post(
+  "/totp/recover/verify",
+  authMiddleware.verifyMerchantTotpRecoverOtpToken,
+  otpRisk,
+  otpLimiter,
+  merchantAuthController.verifyTotpRecover,
+);
+router.post(
   "/register",
   registerRisk,
   registerLimiter,

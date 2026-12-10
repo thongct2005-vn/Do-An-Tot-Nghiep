@@ -2,7 +2,6 @@
 const bcrypt = require("bcrypt");
 const userRepository = require("./user.repository");
 const kycRepository = require("../kyc/kyc.repository");
-const kycService = require("../kyc/kyc.service");
 const otpService = require("../otp/otp.service");
 const tokenUtil = require("../../utils/auth/jwt");
 const { httpError } = require("../../utils/common/http");
@@ -25,7 +24,7 @@ const {
   LOGIN_LOCKOUT_DEFAULTS,
 } = require("../../utils/auth/authHelpers");
 const {
-  assertFaceMatchesApprovedKyc,
+  verifyFaceAgainstApprovedKyc,
   safeUnlinkFiles,
 } = require("../kyc/kyc.helpers");
 const {
@@ -421,20 +420,37 @@ const userService = {
     const user = await getForgotOtpUser({ userId, phone });
     await otpService.verifyOtp({ email: user.email, otp });
 
-    const { is_kyc: hasKyc } = await kycRepository.checkUserKYC(userId);
+    const approved = await kycRepository.findApprovedKycByUserId(userId);
+    if (!approved) {
+      const fresh = await userRepository.getCredentialState(userId);
+      if (!fresh || fresh.role !== "USER" || fresh.status !== "ACTIVE") {
+        throw httpError(403, "Tài khoản không hợp lệ hoặc đã bị khóa");
+      }
+      const hash = type === "pin" ? fresh.pin_hash : fresh.password_hash;
+      return {
+        has_kyc: false,
+        kyc_token: null,
+        reset_token: tokenUtil.generateResetToken({
+          userId,
+          purpose: `reset_${type}`,
+          version: tokenUtil.credentialVersion(hash),
+        }),
+        type,
+      };
+    }
+
     return {
       kyc_token: tokenUtil.generateForgotKycToken({ userId, type }),
-      has_kyc: hasKyc,
+      has_kyc: true,
     };
   },
 
   async forgotVerifyKyc({ userId, type, frontPath, backPath, facePath }) {
     const uploaded = [frontPath, backPath, facePath];
-    let keepFiles = false;
     try {
       assertForgotType(type);
-      if (!frontPath || !backPath || !facePath) {
-        throw httpError(400, "Thiếu ảnh mặt trước, mặt sau hoặc ảnh khuôn mặt");
+      if (!facePath) {
+        throw httpError(400, "Thiếu ảnh khuôn mặt");
       }
 
       const user = await userRepository.getCredentialState(userId);
@@ -442,42 +458,15 @@ const userService = {
         throw httpError(403, "Tài khoản không hợp lệ hoặc đã bị khóa");
       }
 
-      const { ocrInfo, matchResult } = await kycService.analyzeDocuments({
-        frontPath,
-        backPath,
-        facePath,
-      });
-
       const approved = await kycRepository.findApprovedKycByUserId(userId);
-
-      if (approved) {
-        if (String(ocrInfo.id) !== String(approved.id)) {
-          throw httpError(403, "Giấy tờ không khớp với tài khoản đã định danh");
-        }
-        await assertFaceMatchesApprovedKyc({ approved, facePath });
-      } else {
-        const exists = await kycRepository.checkIdExists(ocrInfo.id);
-        if (exists.is_exists) {
-          throw httpError(
-            400,
-            "Thông tin định danh đã được đăng ký cho tài khoản khác",
-          );
-        }
-        await kycRepository.saveKYCResult({
-          idNumber: ocrInfo.id,
-          userId,
-          fullName: ocrInfo.name,
-          dob: ocrInfo.birth_day,
-          gender: ocrInfo.gender,
-          address: ocrInfo.recent_place,
-          frontImageUrl: frontPath,
-          backImageUrl: backPath,
-          faceImageUrl: facePath,
-          status: "APPROVED",
-          matchScore: matchResult.score,
-        });
-        keepFiles = true;
+      if (!approved) {
+        throw httpError(
+          409,
+          "Tài khoản chưa có hồ sơ định danh để xác thực khuôn mặt",
+        );
       }
+
+      await verifyFaceAgainstApprovedKyc({ approved, facePath });
 
       const fresh = await userRepository.getCredentialState(userId);
       const hash = type === "pin" ? fresh.pin_hash : fresh.password_hash;
@@ -490,7 +479,7 @@ const userService = {
         type,
       };
     } finally {
-      if (!keepFiles) safeUnlinkFiles(uploaded);
+      safeUnlinkFiles(uploaded);
     }
   },
 };

@@ -4,8 +4,10 @@ const { httpError } = require("../../utils/common/http");
 const aiSupportRepository = require("./aiSupport.repository");
 const {
   NOT_FOUND_REPLY,
+  TRANSACTION_SUPPORT_REPLY,
   isMerchantQuery,
   isSupportContactQuery,
+  isTransactionSupportQuery,
   detectHardInvalid,
   isPureGreeting,
   buildMerchantReply,
@@ -747,7 +749,20 @@ const aiSupportService = {
       return { ...saved, guard };
     }
 
-    // Tầng 1c: Câu hỏi cách liên hệ CSKH / tổng đài hỗ trợ -> trả ngay SĐT hỗ trợ (không tính vi phạm)
+    // Tầng 1c: Yêu cầu hỗ trợ giao dịch theo mã -> trả cố định ngay, không gọi AI
+    if (isTransactionSupportQuery(cleanMessage)) {
+      const saved = await aiSupportRepository.saveExchange({
+        userId,
+        userText: cleanMessage,
+        assistantText: TRANSACTION_SUPPORT_REPLY,
+        category: "WALLET_SUPPORT",
+        violation: false,
+        meta: { source: "rule", rule: "transaction_support" },
+      });
+      return { ...saved, guard: publicGuardPayload(guardState) };
+    }
+
+    // Tầng 1d: Câu hỏi cách liên hệ CSKH / tổng đài hỗ trợ -> trả ngay SĐT hỗ trợ (không tính vi phạm)
     if (isSupportContactQuery(cleanMessage)) {
       const reply = buildSupportContactReply(config.merchant_support_phone);
       const saved = await aiSupportRepository.saveExchange({

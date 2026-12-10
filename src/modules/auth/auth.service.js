@@ -1,5 +1,6 @@
 // auth.service.js: Nghiệp vụ xác thực đăng nhập, OTP/TOTP, đăng ký và làm mới phiên App User.
 const authRepository = require("./auth.repository");
+const kycRepository = require("../kyc/kyc.repository");
 const otpService = require("../otp/otp.service");
 const bcrypt = require("bcrypt");
 const crypto = require("crypto");
@@ -23,11 +24,37 @@ const {
   buildFirstLoginChallenge,
   changeFirstLoginPassword,
 } = require("../../utils/auth/authHelpers");
+const {
+  verifyFaceAgainstApprovedKyc,
+  safeUnlinkFiles,
+} = require("../kyc/kyc.helpers");
+const { sendTotpDisabledAlertEmail } = require("../../utils/notifications/mailer");
 const { TOTP_ISSUER, createUserAuthHelpers } = require("./auth.helpers");
 
 const { checkCredentials, verifyTotpCode, getOtpUser } = createUserAuthHelpers({
   authRepository,
 });
+
+async function finalizeTotpDisable(user) {
+  await authRepository.disableTotp(user.id);
+  await authRepository.logout(user.id);
+  emitToUser(user.id, "force_logout", {
+    reason:
+      "Google Authenticator đã được tắt khỏi tài khoản của bạn. Vui lòng đăng nhập lại",
+  });
+  disconnectUser(user.id);
+  if (user.email) {
+    void sendTotpDisabledAlertEmail({
+      to: user.email,
+      phone: user.phone,
+    }).catch((err) => {
+      console.warn(
+        "[Auth][TOTP] Không thể gửi email cảnh báo tắt TOTP:",
+        err.message,
+      );
+    });
+  }
+}
 
 const authService = {
   verifyTotpCode,
@@ -223,9 +250,9 @@ const authService = {
     };
   },
 
-  // Lấy lại mã QR đã liên kết (lỡ xoá mã trong Google Authenticator).
-  // Cần đúng mật khẩu; trả về đúng khoá cũ, không tạo khoá mới.
-  async recoverTotp({ phone, password }) {
+  // Khôi phục khi mất Google Authenticator:
+  // Bước 1: kiểm tra mật khẩu và gửi OTP về email đã liên kết.
+  async requestTotpRecover({ phone, password }) {
     const user = await checkCredentials(phone, password);
     if (Number(user.failed_login_attempts || 0) > 0 || user.locked_until) {
       await authRepository.resetFailedLogin(phone);
@@ -243,19 +270,116 @@ const authService = {
     }
 
     const state = await authRepository.getTotpState(user.id);
-    if (!state || !state.totp_secret) {
-      throw httpError(404, "Không tìm thấy khoá Google Authenticator");
+    if (!state || !state.totp_enabled || !state.totp_secret) {
+      throw httpError(400, "Tài khoản chưa bật Google Authenticator");
     }
 
-    const secret = totpUtil.decryptSecret(state.totp_secret);
+    try {
+      await otpService.generateAndSaveOtp({ email: user.email });
+    } catch (e) {
+      if (e.statusCode !== 429) throw e;
+    }
+
     return {
-      otpauth_uri: totpUtil.buildOtpAuthUri({
-        secret,
-        account: user.phone,
-        issuer: TOTP_ISSUER,
+      otp_token: tokenUtil.generateOtpToken(user, "user_totp_recover_otp", {
+        tv: tokenUtil.credentialVersion(state.totp_secret),
       }),
-      secret,
+      masked_email: maskEmail(user.email),
     };
+  },
+
+  async resendTotpRecoverOtp({ userId, phone }) {
+    const user = await getOtpUser({ userId, phone });
+    if (!user.totp_enabled) {
+      throw httpError(400, "Tài khoản chưa bật Google Authenticator");
+    }
+    await otpService.generateAndSaveOtp({ email: user.email });
+    return { masked_email: maskEmail(user.email) };
+  },
+
+  // Bước 2: xác thực OTP email. Nếu chưa KYC thì tắt TOTP ngay; đã KYC thì cấp token chụp khuôn mặt.
+  async verifyTotpRecoverOtp({ userId, phone, version, otp }) {
+    const user = await getOtpUser({ userId, phone });
+    if (!user.totp_enabled) {
+      throw httpError(400, "Tài khoản chưa bật Google Authenticator");
+    }
+
+    const state = await authRepository.getTotpState(user.id);
+    if (
+      !state ||
+      !state.totp_enabled ||
+      !state.totp_secret ||
+      tokenUtil.credentialVersion(state.totp_secret) !== version
+    ) {
+      throw httpError(
+        401,
+        "Phiên khôi phục Google Authenticator đã hết hiệu lực, vui lòng thực hiện lại",
+      );
+    }
+
+    await otpService.verifyOtp({ email: user.email, otp });
+
+    const approved = await kycRepository.findApprovedKycByUserId(user.id);
+    if (!approved) {
+      await finalizeTotpDisable(user);
+      return { disabled: true, require_face: false };
+    }
+
+    return {
+      disabled: false,
+      require_face: true,
+      face_token: tokenUtil.generateOtpToken(
+        user,
+        "user_totp_recover_face",
+        { tv: tokenUtil.credentialVersion(state.totp_secret) },
+        "10m",
+      ),
+    };
+  },
+
+  // Bước 3 (nếu đã KYC): kiểm tra khuôn mặt thật + đối chiếu hồ sơ KYC rồi tắt TOTP.
+  async verifyTotpRecoverFace({
+    userId,
+    phone,
+    version,
+    frontPath,
+    backPath,
+    facePath,
+  }) {
+    const uploaded = [frontPath, backPath, facePath];
+    try {
+      if (!facePath) {
+        throw httpError(400, "Thiếu ảnh khuôn mặt");
+      }
+
+      const user = await getOtpUser({ userId, phone });
+      const state = await authRepository.getTotpState(user.id);
+      if (
+        !state ||
+        !state.totp_enabled ||
+        !state.totp_secret ||
+        tokenUtil.credentialVersion(state.totp_secret) !== version
+      ) {
+        throw httpError(
+          401,
+          "Phiên khôi phục Google Authenticator đã hết hiệu lực, vui lòng thực hiện lại",
+        );
+      }
+
+      const approved = await kycRepository.findApprovedKycByUserId(user.id);
+      if (!approved) {
+        throw httpError(
+          409,
+          "Tài khoản chưa có hồ sơ định danh để xác thực khuôn mặt",
+        );
+      }
+
+      await verifyFaceAgainstApprovedKyc({ approved, facePath });
+      await finalizeTotpDisable(user);
+      return { disabled: true };
+    } finally {
+      safeUnlinkFiles(uploaded);
+    }
   },
 
   // Gọi khi đã đăng nhập (OTP email xong): nhập mã đầu tiên để bật

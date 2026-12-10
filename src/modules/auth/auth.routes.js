@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const authController = require("./auth.controller");
 const authMiddleware = require("../../middlewares/auth.middleware");
+const { uploadKycImages } = require("../../middlewares/upload.middleware");
 const {
   loginLimiter,
   registerLimiter,
@@ -47,10 +48,31 @@ router.post(
 
 router.post("/totp/setup", loginRisk, loginLimiter, authController.setupTotp);
 router.post(
-  "/totp/recover",
+  "/totp/recover/request",
   loginRisk,
   loginLimiter,
-  authController.recoverTotp,
+  authController.requestTotpRecover,
+);
+router.post(
+  "/totp/recover/resend-otp",
+  authMiddleware.verifyUserTotpRecoverOtpToken,
+  otpRisk,
+  sendOtpLimiter,
+  authController.resendTotpRecoverOtp,
+);
+router.post(
+  "/totp/recover/verify-otp",
+  authMiddleware.verifyUserTotpRecoverOtpToken,
+  otpRisk,
+  otpLimiter,
+  authController.verifyTotpRecoverOtp,
+);
+router.post(
+  "/totp/recover/verify-face",
+  authMiddleware.verifyUserTotpRecoverFaceToken,
+  resetCredentialLimiter,
+  uploadKycImages,
+  authController.verifyTotpRecoverFace,
 );
 router.post(
   "/totp/enable",

@@ -22,6 +22,9 @@ const {
 } = require("../../../../utils/security/keys");
 const { maskEmail } = require("../../../../utils/common/text");
 const {
+  sendTotpDisabledAlertEmail,
+} = require("../../../../utils/notifications/mailer");
+const {
   buildFirstLoginChallenge,
   changeFirstLoginPassword,
 } = require("../../shared/firstLoginPassword");
@@ -230,6 +233,126 @@ const merchantAuthService = {
     }
     await verifyTotpCode({ userId, code, requireEnabled: true });
     await merchantAuthRepository.disableTotp(userId);
+  },
+
+  // Khôi phục khi mất Google Authenticator cho Merchant:
+  // Bước 1: kiểm tra SĐT + mật khẩu, gửi mã OTP về email.
+  async requestTotpRecover({ phone, password }) {
+    const user = await checkCredentials(phone, password);
+    if (Number(user.failed_login_attempts || 0) > 0 || user.locked_until) {
+      await merchantAuthRepository.resetFailedLogin(phone);
+    }
+
+    if (user.must_change_password === true) {
+      throw httpError(
+        403,
+        "Vui lòng đổi mật khẩu tạm thời trước khi khôi phục Google Authenticator",
+      );
+    }
+
+    if (!user.totp_enabled) {
+      throw httpError(400, "Tài khoản chưa bật Google Authenticator");
+    }
+
+    if (!user.tax_code || !String(user.tax_code).trim()) {
+      throw httpError(
+        403,
+        "Tài khoản chưa có mã số thuế định danh (KYC), vui lòng liên hệ hỗ trợ",
+      );
+    }
+
+    const state = await merchantAuthRepository.getTotpState(user.id);
+    if (!state || !state.totp_enabled || !state.totp_secret) {
+      throw httpError(400, "Tài khoản chưa bật Google Authenticator");
+    }
+
+    try {
+      await otpService.generateAndSaveOtp({ email: user.email });
+    } catch (e) {
+      if (e.statusCode !== 429) throw e;
+    }
+
+    return {
+      otp_token: tokenUtil.generateOtpToken(user, "merchant_totp_recover_otp", {
+        tv: tokenUtil.credentialVersion(state.totp_secret),
+      }),
+      masked_email: maskEmail(user.email),
+    };
+  },
+
+  async resendTotpRecoverOtp({ userId, phone }) {
+    const user = await getOtpMerchant({ userId, phone });
+    if (!user.totp_enabled) {
+      throw httpError(400, "Tài khoản chưa bật Google Authenticator");
+    }
+    await otpService.generateAndSaveOtp({ email: user.email });
+    return { masked_email: maskEmail(user.email) };
+  },
+
+  // Bước 2: xác thực OTP email + Mã số thuế -> tắt TOTP, thu hồi phiên và gửi email cảnh báo.
+  async verifyTotpRecover({ userId, phone, version, otp, taxCode }) {
+    const code = String(otp ?? "").trim();
+    const normalizedTaxCode = String(taxCode ?? "").trim();
+
+    if (!code) {
+      throw httpError(400, "Vui lòng nhập mã OTP");
+    }
+    if (!isValidOtp(code)) {
+      throw httpError(400, "Mã OTP phải gồm 6 chữ số");
+    }
+    if (!normalizedTaxCode) {
+      throw httpError(400, "Vui lòng nhập mã số thuế");
+    }
+
+    const user = await getOtpMerchant({ userId, phone });
+    if (!user.totp_enabled) {
+      throw httpError(400, "Tài khoản chưa bật Google Authenticator");
+    }
+    if (!user.tax_code || !String(user.tax_code).trim()) {
+      throw httpError(
+        403,
+        "Tài khoản chưa có mã số thuế định danh (KYC), vui lòng liên hệ hỗ trợ",
+      );
+    }
+
+    const state = await merchantAuthRepository.getTotpState(user.id);
+    if (
+      !state ||
+      !state.totp_enabled ||
+      !state.totp_secret ||
+      tokenUtil.credentialVersion(state.totp_secret) !== version
+    ) {
+      throw httpError(
+        401,
+        "Phiên khôi phục Google Authenticator đã hết hiệu lực, vui lòng thực hiện lại",
+      );
+    }
+
+    if (normalizedTaxCode !== String(user.tax_code).trim()) {
+      throw httpError(400, "Mã số thuế không chính xác");
+    }
+
+    await otpService.verifyOtp({ email: user.email, otp: code });
+
+    await merchantAuthRepository.disableTotp(user.id);
+    await merchantAuthRepository.logout(user.id);
+    emitToUser(user.id, "force_logout", {
+      reason:
+        "Google Authenticator đã được tắt khỏi tài khoản Merchant của bạn. Vui lòng đăng nhập lại",
+    });
+    if (user.email) {
+      void sendTotpDisabledAlertEmail({
+        to: user.email,
+        phone: user.phone,
+      }).catch((err) => {
+        console.warn(
+          "[Merchant][TOTP] Không thể gửi email cảnh báo tắt TOTP:",
+          err.message,
+        );
+      });
+    }
+
+    return { disabled: true };
   },
 
   async logout(userId) {

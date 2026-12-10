@@ -204,16 +204,80 @@ const authController = {
     }
   },
 
-  async recoverTotp(req, res, next) {
+  async requestTotpRecover(req, res, next) {
     try {
       const { phone, password } = req.body;
-      const result = await authService.recoverTotp({ phone, password });
+      const result = await authService.requestTotpRecover({ phone, password });
       clearFailure(phone);
-      return successResponse(res, 200, "Lấy lại mã QR thành công", result);
+      return successResponse(
+        res,
+        200,
+        "Đã gửi mã OTP khôi phục Google Authenticator về email của bạn",
+        result,
+      );
     } catch (e) {
       if (e.statusCode && e.statusCode < 500) {
         recordFailure(req.body?.phone);
       }
+      next(e);
+    }
+  },
+
+  async resendTotpRecoverOtp(req, res, next) {
+    try {
+      const { user_id: userId, phone } = req.otpUser;
+      const result = await authService.resendTotpRecoverOtp({ userId, phone });
+      return successResponse(res, 200, "Đã gửi lại mã OTP", result);
+    } catch (e) {
+      next(e);
+    }
+  },
+
+  async verifyTotpRecoverOtp(req, res, next) {
+    try {
+      const { otp } = req.body;
+      const { user_id: userId, phone, tv: version } = req.otpUser;
+      const result = await authService.verifyTotpRecoverOtp({
+        userId,
+        phone,
+        version,
+        otp,
+      });
+      clearFailure(phone);
+      return successResponse(
+        res,
+        200,
+        result.disabled
+          ? "Đã tắt Google Authenticator và chuyển sang nhận OTP qua email"
+          : "Xác thực OTP thành công, vui lòng xác thực khuôn mặt để hoàn tất",
+        result,
+      );
+    } catch (e) {
+      if (e.statusCode && e.statusCode < 500) {
+        recordFailure(req.otpUser?.phone);
+      }
+      next(e);
+    }
+  },
+
+  async verifyTotpRecoverFace(req, res, next) {
+    try {
+      const { user_id: userId, phone, tv: version } = req.otpUser;
+      const result = await authService.verifyTotpRecoverFace({
+        userId,
+        phone,
+        version,
+        frontPath: req.files?.front_id?.[0]?.path,
+        backPath: req.files?.back_id?.[0]?.path,
+        facePath: req.files?.face?.[0]?.path,
+      });
+      return successResponse(
+        res,
+        200,
+        "Đã tắt Google Authenticator và chuyển sang nhận OTP qua email",
+        result,
+      );
+    } catch (e) {
       next(e);
     }
   },

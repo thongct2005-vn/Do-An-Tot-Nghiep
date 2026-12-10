@@ -230,6 +230,68 @@ const merchantAuthController = {
     }
   },
 
+  async requestTotpRecover(req, res, next) {
+    try {
+      const { phone, password } = req.body;
+      const result = await merchantAuthService.requestTotpRecover({
+        phone,
+        password,
+      });
+      clearFailure(phone);
+      return successResponse(
+        res,
+        200,
+        "Đã gửi mã OTP khôi phục Google Authenticator về email của bạn",
+        result,
+      );
+    } catch (e) {
+      if (e.statusCode && e.statusCode < 500) {
+        recordFailure(req.body?.phone);
+      }
+      next(e);
+    }
+  },
+
+  async resendTotpRecoverOtp(req, res, next) {
+    try {
+      const { user_id: userId, phone } = req.otpUser;
+      const result = await merchantAuthService.resendTotpRecoverOtp({
+        userId,
+        phone,
+      });
+      return successResponse(res, 200, "Đã gửi lại mã OTP", result);
+    } catch (e) {
+      next(e);
+    }
+  },
+
+  async verifyTotpRecover(req, res, next) {
+    try {
+      const { otp, tax_code: taxCode } = req.body;
+      const { user_id: userId, phone, tv: version } = req.otpUser;
+      const result = await merchantAuthService.verifyTotpRecover({
+        userId,
+        phone,
+        version,
+        otp,
+        taxCode,
+      });
+      clearFailure(phone);
+      clearRefreshCookie(res);
+      return successResponse(
+        res,
+        200,
+        "Đã tắt Google Authenticator và chuyển sang nhận OTP qua email",
+        result,
+      );
+    } catch (e) {
+      if (e.statusCode && e.statusCode < 500) {
+        recordFailure(req.otpUser?.phone);
+      }
+      next(e);
+    }
+  },
+
   // ===== Quên mật khẩu Merchant =====
   async forgotRequest(req, res, next) {
     try {
